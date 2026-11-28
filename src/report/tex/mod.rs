@@ -9,8 +9,7 @@ use super::template::{
 };
 use super::{Analysis, DISCLAIMER, ModelReport, QueryReport, Run, Tint};
 use crate::util::text::{article, plural};
-use crate::verify::TraceStep;
-use math::Names;
+use crate::verify::{Prose, TraceStep};
 
 static TEX: Dialect = Dialect {
 	open: "<<",
@@ -233,7 +232,6 @@ fn index(run: &Run) -> Vec<Ctx> {
 
 fn model_ctx(model: &ModelReport, index: usize) -> Ctx {
 	let slug = slug(model, index);
-	let names = Names::of(model);
 	let failed = model
 		.error
 		.iter()
@@ -257,10 +255,10 @@ fn model_ctx(model: &ModelReport, index: usize) -> Ctx {
 		.map(|chart| diagram_ctx(&chart, format!("{slug}-protocol"), protocol_caption(&chart)));
 	ctx.list("facts", vec![facts_ctx(a)])
 		.list("protocol", protocol.into_iter().collect())
-		.list("verdicts", vec![verdicts_ctx(a, &slug, &names)])
+		.list("verdicts", vec![verdicts_ctx(a, &slug)])
 		.flag("attacked", a.attacks > 0)
-		.list("traces", traces(a, model, &slug, &names))
-		.list("scope", vec![scope_ctx(a, &names)])
+		.list("traces", traces(a, model, &slug))
+		.list("scope", vec![scope_ctx(a)])
 }
 
 fn protocol_caption(chart: &Chart) -> String {
@@ -421,10 +419,6 @@ fn row_ctx(lanes: &Lanes, row: &Row) -> Ctx {
 	}
 }
 
-fn sentence(text: &str, names: &Names) -> String {
-	math::prose(&text.replace("->", "\u{2192}"), names)
-}
-
 struct Query {
 	head: String,
 	plain: String,
@@ -445,51 +439,59 @@ fn split_options(text: &str) -> (&str, Vec<&str>) {
 	}
 }
 
-fn query_of(text: &str, names: &Names) -> Query {
+fn query_of(text: &str) -> Query {
 	let (head, options) = split_options(text);
 	Query {
-		head: query_tex(head, names),
+		head: query_tex(head),
 		plain: head.to_string(),
 		options: options
 			.iter()
-			.map(|option| format!("\\vpprecondition{{{}}}", operands(option, names)))
+			.map(|option| format!("\\vpprecondition{{{}}}", operands(option)))
 			.collect::<Vec<String>>()
 			.join("\\newline"),
 	}
 }
 
-fn query_tex(text: &str, names: &Names) -> String {
+fn query_tex(text: &str) -> String {
 	let Some((kind, rest)) = text.split_once("? ") else {
-		return sentence(text, names);
+		return escaped_tex(text);
 	};
-	format!(
-		"\\textsf{{{}?}}~{}",
-		escaped_tex(kind),
-		operands(rest, names)
-	)
+	format!("\\textsf{{{}?}}~{}", escaped_tex(kind), operands(rest))
 }
 
-fn operands(rest: &str, names: &Names) -> String {
+fn operands(rest: &str) -> String {
 	if let Some((route, value)) = rest.split_once(": ") {
-		return format!("{}: {}", sentence(route, names), operands(value, names));
+		return format!("{}: {}", route_tex(route), operands(value));
 	}
 	rest.split(", ")
-		.map(|operand| math::framed(operand).unwrap_or_else(|| sentence(operand, names)))
+		.map(math::term)
 		.collect::<Vec<String>>()
 		.join(", ")
+}
+
+fn route_tex(route: &str) -> String {
+	match route.split_once(" -> ") {
+		Some((sender, recipient)) => format!(
+			"{} {} {}",
+			math::actor(sender),
+			escaped_tex("\u{2192}"),
+			math::actor(recipient)
+		),
+		None => escaped_tex(route),
+	}
 }
 
 fn attack_id(slug: &str, qi: usize) -> String {
 	format!("{slug}-{qi}")
 }
 
-fn verdicts_ctx(a: &Analysis, slug: &str, names: &Names) -> Ctx {
+fn verdicts_ctx(a: &Analysis, slug: &str) -> Ctx {
 	let queries = a
 		.queries
 		.iter()
 		.enumerate()
 		.map(|(qi, q)| {
-			let query = query_of(&q.query, names);
+			let query = query_of(&q.query);
 			Ctx::new()
 				.raw("query", query.head)
 				.raw("options", query.options)
@@ -526,13 +528,13 @@ fn query_location(q: &QueryReport) -> String {
 	}
 }
 
-fn traces(a: &Analysis, model: &ModelReport, slug: &str, names: &Names) -> Vec<Ctx> {
+fn traces(a: &Analysis, model: &ModelReport, slug: &str) -> Vec<Ctx> {
 	a.queries
 		.iter()
 		.enumerate()
 		.filter(|(_, q)| q.resolved)
 		.map(|(qi, q)| {
-			let query = query_of(&q.query, names);
+			let query = query_of(&q.query);
 			let diagram = Chart::attack(q, model).map(|chart| {
 				diagram_ctx(
 					&chart,
@@ -549,43 +551,40 @@ fn traces(a: &Analysis, model: &ModelReport, slug: &str, names: &Names) -> Vec<C
 				.text("queryplain", query.plain)
 				.text("atkid", attack_id(slug, qi))
 				.raw("options", query.options)
-				.raw("lead", sentence(&q.conclusion, names))
+				.raw("lead", math::prose(&q.conclusion))
 				.list("diagram", diagram.into_iter().collect())
 				.flag("stepped", q.has_trace())
-				.list(
-					"steps",
-					q.steps.iter().map(|step| step_ctx(step, names)).collect(),
-				)
-				.list("preconditions", prose_lines(&q.preconditions, names))
+				.list("steps", q.steps.iter().map(step_ctx).collect())
+				.list("preconditions", prose_lines(&q.preconditions))
 		})
 		.collect()
 }
 
-fn prose_lines(texts: &[String], names: &Names) -> Vec<Ctx> {
+fn prose_lines(texts: &[Prose]) -> Vec<Ctx> {
 	texts
 		.iter()
-		.map(|text| Ctx::new().raw("text", sentence(text, names)))
+		.map(|text| Ctx::new().raw("text", math::prose(text)))
 		.collect()
 }
 
-fn step_ctx(s: &TraceStep, names: &Names) -> Ctx {
+fn step_ctx(s: &TraceStep) -> Ctx {
 	let wire = s.sender.is_some() && s.recipient.is_some();
 	Ctx::new()
-		.raw("text", sentence(&s.text, names))
+		.raw("text", math::prose(&s.text))
 		.flag("wire", wire)
 		.text("sender", s.sender.clone().unwrap_or_default())
 		.text("recipient", s.recipient.clone().unwrap_or_default())
 }
 
-fn scope_ctx(a: &Analysis, names: &Names) -> Ctx {
-	let callouts = callouts(a, names);
+fn scope_ctx(a: &Analysis) -> Ctx {
+	let callouts = callouts(a);
 	Ctx::new()
 		.text("text", a.scope())
 		.flag("hascallouts", !callouts.is_empty())
 		.list("callouts", callouts)
 }
 
-fn callouts(a: &Analysis, names: &Names) -> Vec<Ctx> {
+fn callouts(a: &Analysis) -> Vec<Ctx> {
 	let mut out: Vec<String> = Vec::new();
 	for assumption in &a.assumptions {
 		let onset = if assumption.from_phase > 0 {
@@ -620,7 +619,7 @@ fn callouts(a: &Analysis, names: &Names) -> Vec<Ctx> {
 		));
 	}
 	for note in &a.notes {
-		out.push(sentence(note, names));
+		out.push(escaped_tex(note));
 	}
 	out.into_iter()
 		.map(|text| Ctx::new().raw("text", text))

@@ -2,8 +2,10 @@
  * SPDX-License-Identifier: GPL-3.0-only */
 
 use super::*;
+use crate::verify::Mention;
 use crate::verify::StepKind;
 use crate::verify::TraceValue;
+use crate::verify::prose;
 
 #[test]
 fn a_report_serializes_to_the_documented_shape() {
@@ -49,16 +51,25 @@ fn a_report_serializes_to_the_documented_shape() {
 						column: 2,
 					},
 					summary: "m1 is obtained by Attacker.".to_string(),
-					conclusion: "m1 is obtained by Attacker.".to_string(),
+					conclusion: prose!(
+						"{} is obtained by {}.",
+						Prose::term("m1"),
+						Prose::principal("Attacker")
+					),
 					subtype: None,
 					steps: vec![
 						TraceStep::new(
 							StepKind::Derive,
-							"Attacker constructs PUBKEY(nil) from nil.".to_string(),
+							prose!(
+								"{} constructs {} from {}.",
+								Prose::principal("Attacker"),
+								Prose::term("PUBKEY(nil)"),
+								Prose::term("nil")
+							),
 						),
 						TraceStep {
 							kind: StepKind::Mutations,
-							text: "Attacker replaces ga with PUBKEY(nil).".to_string(),
+							text: "Attacker replaces ga with PUBKEY(nil).".into(),
 							sender: Some("Alice".to_string()),
 							recipient: Some("Bob".to_string()),
 							principal: None,
@@ -101,6 +112,138 @@ fn a_report_serializes_to_the_documented_shape() {
 }
 
 #[test]
+fn a_link_names_its_values_its_checks_and_the_primitive_that_confirms_them() {
+	let report =
+		crate::verify::verify_report("examples/test/unlink_check_chain.vp", 1).expect("verifies");
+	let linked = &report.results[0];
+	assert_eq!(
+		&*linked.conclusion,
+		"Attacker links a and b through inner and HASH(m), linked via m, which SIGNVERIF confirms."
+	);
+	assert_eq!(
+		linked.conclusion.pieces(),
+		[
+			(Some(Mention::Principal), "Attacker"),
+			(None, " links "),
+			(Some(Mention::Term), "a"),
+			(None, " and "),
+			(Some(Mention::Term), "b"),
+			(None, " through "),
+			(Some(Mention::Term), "inner"),
+			(None, " and "),
+			(Some(Mention::Term), "HASH(m)"),
+			(None, ", linked via "),
+			(Some(Mention::Term), "m"),
+			(None, ", which "),
+			(Some(Mention::Primitive), "SIGNVERIF"),
+			(None, " confirms."),
+		]
+	);
+	let handed = linked
+		.steps
+		.iter()
+		.find(|s| s.text.contains("a leaks declaration"))
+		.expect("the attack is handed a leak");
+	assert_eq!(
+		handed.text.pieces(),
+		[
+			(Some(Mention::Principal), "Attacker"),
+			(None, " is handed "),
+			(Some(Mention::Term), "m"),
+			(None, " by a leaks declaration in "),
+			(Some(Mention::Principal), "Alice"),
+			(None, "."),
+		],
+		"the model declares a constant a, and the article in this sentence is still a word"
+	);
+}
+
+#[test]
+fn a_precondition_line_names_the_send_it_rests_on() {
+	let report =
+		crate::verify::verify_report("examples/test/precondition.vp", 1).expect("verifies");
+	let line = report
+		.results
+		.iter()
+		.flat_map(|r| &r.options)
+		.next()
+		.expect("a failed query reports its precondition");
+	assert_eq!(
+		&*line.summary,
+		"Alice still sends m2 to Carol, so the failure counts."
+	);
+	assert_eq!(
+		line.summary.pieces(),
+		[
+			(Some(Mention::Principal), "Alice"),
+			(None, " still sends "),
+			(Some(Mention::Term), "m2"),
+			(None, " to "),
+			(Some(Mention::Principal), "Carol"),
+			(None, ", so the failure counts."),
+		]
+	);
+}
+
+#[test]
+fn a_sentence_names_every_value_and_principal_its_step_carries() {
+	let mut kinds: Vec<StepKind> = Vec::new();
+	for (model, sessions) in [
+		("examples/test/search_selective_drop.vp", 2),
+		("examples/test/aead_replay_not_forgery.vp", 2),
+		("examples/test/cap_forgeable_mac.vp", 2),
+		("examples/test/search_fill_phase_blind.vp", 1),
+		("examples/test/relay_origin_other_sender.vp", 1),
+		("examples/test/scenario_peer_checked_emission.vp", 1),
+		("examples/test/blind_factor_leaked.vp", 1),
+		("examples/test/spore_ns_pk.vp", 1),
+	] {
+		let report = crate::verify::verify_report(model, sessions).expect("verifies");
+		for step in report.results.iter().flat_map(|r| &r.steps) {
+			let pieces = step.text.pieces();
+			let rebuilt: String = pieces.iter().map(|(_, piece)| *piece).collect();
+			assert_eq!(rebuilt, &*step.text, "{model}: the pieces are the sentence");
+			for value in &step.values {
+				assert!(
+					pieces.contains(&(Some(Mention::Term), value.name.as_str())),
+					"{model}: {:?} carries {} and does not name it",
+					&*step.text,
+					value.name
+				);
+			}
+			for who in [&step.sender, &step.recipient, &step.principal]
+				.into_iter()
+				.flatten()
+			{
+				assert!(
+					pieces.contains(&(Some(Mention::Principal), who.as_str())),
+					"{model}: {:?} concerns {who} and does not name them",
+					&*step.text
+				);
+			}
+			if !kinds.contains(&step.kind) {
+				kinds.push(step.kind);
+			}
+		}
+	}
+	for kind in [
+		StepKind::Derive,
+		StepKind::Idle,
+		StepKind::Drop,
+		StepKind::Mutations,
+		StepKind::Replay,
+		StepKind::Received,
+		StepKind::Gate,
+	] {
+		assert!(
+			kinds.contains(&kind),
+			"no {} step was exercised",
+			kind.name()
+		);
+	}
+}
+
+#[test]
 fn a_step_carries_what_it_acts_on_as_fields_and_not_only_as_prose() {
 	let report = crate::verify::verify_report("examples/test/search_selective_drop.vp", 2)
 		.expect("verifies");
@@ -111,8 +254,24 @@ fn a_step_carries_what_it_acts_on_as_fields_and_not_only_as_prose() {
 		.find(|s| s.kind == StepKind::Drop)
 		.expect("the attack drops a value");
 	assert_eq!(
-		drop.text,
+		&*drop.text,
 		"Attacker drops c (Carol to Bob), and Bob continues without it."
+	);
+	assert_eq!(
+		drop.text.pieces(),
+		[
+			(Some(Mention::Principal), "Attacker"),
+			(None, " drops "),
+			(Some(Mention::Term), "c"),
+			(None, " ("),
+			(Some(Mention::Principal), "Carol"),
+			(None, " to "),
+			(Some(Mention::Principal), "Bob"),
+			(None, "), and "),
+			(Some(Mention::Principal), "Bob"),
+			(None, " continues without it."),
+		],
+		"the sentence names its terms and principals itself, so no reader has to guess them"
 	);
 	assert_eq!(
 		(drop.sender.as_deref(), drop.recipient.as_deref()),
@@ -131,8 +290,19 @@ fn a_step_carries_what_it_acts_on_as_fields_and_not_only_as_prose() {
 		.find(|s| s.text.contains("a leaks declaration"))
 		.expect("the attack is handed a leak");
 	assert_eq!(
-		leak.text,
+		&*leak.text,
 		"Attacker is handed r_open by a leaks declaration in Alice."
+	);
+	assert_eq!(
+		leak.text.pieces(),
+		[
+			(Some(Mention::Principal), "Attacker"),
+			(None, " is handed "),
+			(Some(Mention::Term), "r_open"),
+			(None, " by a leaks declaration in "),
+			(Some(Mention::Principal), "Alice"),
+			(None, "."),
+		]
 	);
 	assert_eq!(leak.kind, StepKind::Derive);
 	assert_eq!(leak.principal.as_deref(), Some("Alice"));

@@ -69,7 +69,7 @@ pub(crate) fn of_verdicts(analysis: &crate::report::Analysis, line: &LineIndex) 
 			let mut message = if q.conclusion.is_empty() {
 				format!("{} — {}", q.query, q.envelope.summary)
 			} else {
-				q.conclusion.clone()
+				q.conclusion.to_string()
 			};
 			for step in &q.steps {
 				message.push('\n');

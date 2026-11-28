@@ -78,10 +78,12 @@ fn code_pairs(a: &Analysis) -> Vec<Ctx> {
 		.collect()
 }
 
-fn lines<'a>(texts: impl IntoIterator<Item = &'a String>) -> Vec<Ctx> {
+fn lines<'a, T: std::ops::Deref<Target = str> + 'a>(
+	texts: impl IntoIterator<Item = &'a T>,
+) -> Vec<Ctx> {
 	texts
 		.into_iter()
-		.map(|text| Ctx::new().text("text", text.as_str()))
+		.map(|text| Ctx::new().text("text", &**text))
 		.collect()
 }
 
@@ -248,14 +250,7 @@ fn verdict_ctx(q: &QueryReport, model_index: usize, query_index: usize, marked: 
 		.flag("truncated", !q.cut().is_empty())
 		.text("truncations", q.cut().join(", "))
 		.text("ruling", ruling)
-		.text(
-			"because",
-			if q.resolved {
-				q.conclusion.clone()
-			} else {
-				String::new()
-			},
-		)
+		.text("because", if q.resolved { &*q.conclusion } else { "" })
 		.list("preconditions", lines(&q.preconditions))
 }
 
@@ -391,7 +386,7 @@ fn step_ctx(step: &str, s: &TraceStep) -> Ctx {
 		.flag("folded", false)
 		.text("step", step)
 		.text("kind", s.kind.name())
-		.text("text", s.text.as_str())
+		.text("text", &*s.text)
 		.list("values", installs)
 }
 

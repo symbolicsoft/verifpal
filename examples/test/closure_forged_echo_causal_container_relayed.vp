@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: c0 at one session, c1 at two.
+//
+// closure_forged_echo_causal_container.vp with Bob also relaying y to Erin.
+// The verdicts are the same: at two sessions the first Alice's e can be
+// handed to the second Bob, whose reply is then Alice's own x. Bob's relay
+// puts the attacker's own install on the wire under the name y, in the same
+// phase and before Alice sends e, and a trace that explained the install by
+// the first later send of an equal value once named that relay as its
+// source. The copy the verdict rests on is the one Alice sends: a disclosure
+// computed from an install is no source for that install.
+attacker[active]
+
+principal Bob[
+	knows private skb
+	gb = PUBKEY(skb)
+]
+
+Bob -> Alice: [gb]
+
+principal Alice[
+	generates k, na, m
+	s1, s2 = THRESHOLD_SPLIT[2](k)
+	ca = PUBKEY(na)
+	x = THRESHOLD_SIGN[forgeable](s1, na, ca, m)
+	e = PKE_ENC(gb, x)
+	leaks na
+]
+
+Alice -> Bob: ca, m
+
+Bob -> Carol: [gb]
+
+principal Carol[
+	generates mc
+	y = PKE_ENC(gb, mc)
+]
+
+Carol -> Bob: y
+
+principal Bob[
+	d = PKE_DEC(skb, y)
+]
+
+Bob -> Erin: y
+
+principal Erin[
+	_ = HASH(y)
+]
+
+Bob -> Alice: [d]
+
+principal Alice[
+	_ = HASH(d)
+]
+
+Alice -> Dave: e
+
+principal Dave[
+	_ = HASH(e)
+]
+
+queries[
+	confidentiality? s1
+]

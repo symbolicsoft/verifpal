@@ -1,10 +1,8 @@
 /* SPDX-FileCopyrightText: (c) 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
  * SPDX-License-Identifier: GPL-3.0-only */
 
-use crate::report::msc::ATTACKER;
 use crate::report::template::escaped_tex;
-use crate::report::{DiagramRow, ModelReport};
-use crate::syntax::tokens::TokenKind;
+use crate::verify::{Mention, Prose};
 
 enum Term {
 	Const {
@@ -278,189 +276,26 @@ pub(crate) fn label(name: &str, guarded: bool, forged: bool) -> String {
 	out
 }
 
-#[derive(Default)]
-pub(crate) struct Names {
-	constants: Vec<String>,
-	principals: Vec<String>,
+pub(crate) fn prose(text: &Prose) -> String {
+	text.pieces()
+		.into_iter()
+		.map(|(mention, piece)| match mention {
+			None => escaped_tex(piece),
+			Some(Mention::Term) => term(piece),
+			Some(Mention::Principal) => actor(piece),
+			Some(Mention::Primitive) => format!("\\vpterm{{{}}}", head(piece)),
+		})
+		.collect()
 }
 
-impl Names {
-	pub(crate) fn of(model: &ModelReport) -> Names {
-		let mut names = Names::default();
-		for token in &model.tokens {
-			match token.kind {
-				TokenKind::ConstantName => names.constant(&token.text),
-				TokenKind::PrincipalName => names.principal(&token.text),
-				_ => {}
-			}
-		}
-		for row in &model.diagram {
-			match row {
-				DiagramRow::Message {
-					sender,
-					recipient,
-					values,
-					..
-				} => {
-					names.principal(sender);
-					names.principal(recipient);
-					for value in values {
-						names.constant(&value.name);
-					}
-				}
-				DiagramRow::Leak { principal, values } => {
-					names.principal(principal);
-					for value in values {
-						names.constant(&value.name);
-					}
-				}
-				DiagramRow::Activity {
-					principal,
-					generates,
-					computes,
-					..
-				} => {
-					names.principal(principal);
-					for value in generates {
-						names.constant(value);
-					}
-					for step in computes {
-						for value in &step.names {
-							names.constant(value);
-						}
-					}
-				}
-				DiagramRow::Phase { .. } => {}
-			}
-		}
-		names.principal(ATTACKER);
-		let Some(analysis) = &model.analysis else {
-			return names;
-		};
-		for query in &analysis.queries {
-			for step in &query.steps {
-				for who in [&step.sender, &step.recipient, &step.principal]
-					.into_iter()
-					.flatten()
-				{
-					names.principal(who);
-				}
-				for value in &step.values {
-					names.constant(&value.name);
-				}
-			}
-		}
-		names
-	}
-
-	fn principal(&mut self, name: &str) {
-		if !self.holds_principal(name) {
-			self.principals.push(name.to_string());
-		}
-	}
-
-	fn constant(&mut self, name: &str) {
-		if !self.constants.iter().any(|known| known == name) {
-			self.constants.push(name.to_string());
-		}
-	}
-
-	fn holds_constant(&self, name: &str) -> bool {
-		let base = name.split(['#', '@']).next().unwrap_or(name);
-		self.constants
-			.iter()
-			.any(|known| known.eq_ignore_ascii_case(name) || known.eq_ignore_ascii_case(base))
-	}
-
-	fn holds_principal(&self, name: &str) -> bool {
-		self.principals.iter().any(|known| known == name)
-	}
-}
-
-pub(crate) fn prose(text: &str, names: &Names) -> String {
-	let bytes = text.as_bytes();
-	let mut out = String::with_capacity(text.len());
-	let mut at = 0usize;
-	while at < bytes.len() {
-		if !is_name_byte(bytes[at]) {
-			let width = text[at..].chars().next().map_or(1, char::len_utf8);
-			out.push_str(&escaped_tex(&text[at..at + width]));
-			at += width;
-			continue;
-		}
-		let start = at;
-		while at < bytes.len() && is_name_byte(bytes[at]) {
-			at += 1;
-		}
-		let mut word_end = at;
-		while word_end < bytes.len() && matches!(bytes[word_end], b'#' | b'@') {
-			word_end += 1;
-			while word_end < bytes.len() && is_name_byte(bytes[word_end]) {
-				word_end += 1;
-			}
-		}
-		let word = &text[start..word_end];
-		if bytes.get(word_end) == Some(&b'(')
-			&& is_primitive(&text[start..at])
-			&& let Some(end) = balanced(bytes, word_end)
-			&& let Some(term) = framed(&text[start..end])
-		{
-			out.push_str(&term);
-			at = end;
-			continue;
-		}
-		at = word_end;
-		if names.holds_principal(word) {
-			out.push_str(&format!("\\vpactor{{{}}}", escaped_tex(word)));
-			continue;
-		}
-		if names.holds_constant(word)
-			&& let Some(term) = framed(word)
-		{
-			out.push_str(&term);
-			continue;
-		}
-		if word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') && is_primitive(word) {
-			out.push_str(&format!("\\vpterm{{{}}}", head(word)));
-			continue;
-		}
-		out.push_str(&escaped_tex(word));
-	}
-	out
-}
-
-fn balanced(bytes: &[u8], open: usize) -> Option<usize> {
-	let mut depth = 0usize;
-	for (at, byte) in bytes.iter().enumerate().skip(open) {
-		match byte {
-			b'(' => depth += 1,
-			b')' => {
-				depth -= 1;
-				if depth == 0 {
-					let mut end = at + 1;
-					if bytes.get(end) == Some(&b'|')
-						&& bytes.get(end + 1).is_some_and(|b| is_name_byte(*b))
-					{
-						end += 1;
-						while bytes.get(end).is_some_and(|b| is_name_byte(*b)) {
-							end += 1;
-						}
-					}
-					if bytes.get(end) == Some(&b'?') {
-						end += 1;
-					}
-					return Some(end);
-				}
-			}
-			_ => {}
-		}
-	}
-	None
+pub(crate) fn actor(name: &str) -> String {
+	format!("\\vpactor{{{}}}", escaped_tex(name))
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::verify::prose;
 
 	fn back(term: &Term) -> String {
 		match term {
@@ -566,33 +401,40 @@ mod tests {
 		assert!(parse("NOTAPRIM(x)").is_none());
 	}
 
-	#[test]
-	fn prose_sets_terms_in_math_and_leaves_ordinary_words_alone() {
-		let mut names = Names::default();
-		names.constant("ga");
-		names.principal("Alice");
-		let out = prose("Alice replaces ga with PUBKEY(nil).", &names);
-		assert!(out.contains("\\vpactor{Alice}"), "{out}");
-		assert!(out.contains("\\vpprimo{PUBKEY}"), "{out}");
-		assert!(out.starts_with("\\vpactor{Alice} replaces"), "{out}");
-		assert!(out.ends_with('.'), "{out}");
+	fn attacker() -> Prose {
+		Prose::principal("Attacker")
 	}
 
 	#[test]
-	fn prose_escapes_what_it_does_not_recognise() {
-		let names = Names::default();
+	fn prose_sets_what_the_narrator_named_and_leaves_every_other_word_alone() {
+		let out = prose(&prose!(
+			"{} replaces {} with {}.",
+			Prose::principal("Alice"),
+			Prose::term("ga"),
+			Prose::term("PUBKEY(nil)")
+		));
 		assert_eq!(
-			prose("100% of $x_1 & more", &names),
+			out,
+			"\\vpactor{Alice} replaces \\vpterm{\\vpconst{ga}} with \\vpterm{\\vpprimo{PUBKEY}(\\vpconst{nil})}."
+		);
+	}
+
+	#[test]
+	fn prose_escapes_the_words_between_its_mentions() {
+		assert_eq!(
+			prose(&Prose::from("100% of $x_1 & more")),
 			"100\\% of \\$x\\_1 \\& more"
 		);
 	}
 
 	#[test]
-	fn prose_knows_a_constant_in_any_case_and_in_any_copy() {
-		let mut names = Names::default();
-		names.constant("clientId");
-		names.constant("dhe_c");
-		let out = prose("clientid and dhe_c@2 and dhe_c#2 are obtained.", &names);
+	fn prose_sets_a_constant_in_any_copy() {
+		let out = prose(&prose!(
+			"{} and {} and {} are obtained.",
+			Prose::term("clientid"),
+			Prose::term("dhe_c@2"),
+			Prose::term("dhe_c#2")
+		));
 		assert!(out.starts_with("\\vpterm{\\vpconst{clientid}}"), "{out}");
 		assert!(
 			out.contains("\\vpscenario{\\vpconst{dhe\\vpus c}}{2}"),
@@ -605,28 +447,76 @@ mod tests {
 	}
 
 	#[test]
-	fn prose_keeps_a_projection_with_its_term() {
-		let out = prose("it is HKDF(a, b, c)|1.", &Names::default());
+	fn prose_keeps_a_projection_and_a_threshold_with_their_term() {
+		let out = prose(&prose!("it is {}.", Prose::term("HKDF(a, b, c)|1")));
 		assert!(out.contains("\\vpprojection{1}"), "{out}");
 		assert!(!out.contains("\\textbar"), "{out}");
 		assert!(out.ends_with("}."), "{out}");
-	}
-
-	#[test]
-	fn prose_sets_a_bare_primitive_name_as_one() {
-		let out = prose(
-			"Alice's SIGNVERIF check and AEAD_DEC fail.",
-			&Names::default(),
+		let out = prose(&prose!(
+			"{} splits {}.",
+			attacker(),
+			Prose::term("THRESHOLD_SPLIT[2](k)|1")
+		));
+		assert_eq!(
+			out,
+			"\\vpactor{Attacker} splits \\vpterm{\\vpprim{THRESHOLD}{SPLIT}\\vpcaps{2}(\\vpconst{k})\\vpprojection{1}}."
 		);
-		assert!(out.contains("\\vpterm{\\vpprimo{SIGNVERIF}}"), "{out}");
-		assert!(out.contains("\\vpterm{\\vpprim{AEAD}{DEC}}"), "{out}");
-		assert!(out.contains("check and"), "{out}");
 	}
 
 	#[test]
-	fn prose_leaves_a_word_that_merely_looks_like_a_constant_alone() {
-		let names = Names::default();
-		let out = prose("the attacker obtains it", &names);
-		assert_eq!(out, "the attacker obtains it");
+	fn prose_sets_a_named_primitive_as_one() {
+		let out = prose(&prose!(
+			"{} applies {} to {}, which {} confirms.",
+			attacker(),
+			Prose::primitive("AEAD_DEC"),
+			Prose::term("e"),
+			Prose::primitive("SIGNVERIF")
+		));
+		assert!(
+			out.contains("applies \\vpterm{\\vpprim{AEAD}{DEC}} to"),
+			"{out}"
+		);
+		assert!(
+			out.contains("which \\vpterm{\\vpprimo{SIGNVERIF}} confirms"),
+			"{out}"
+		);
+	}
+
+	#[test]
+	fn a_word_spelled_like_a_constant_is_a_term_only_where_the_narrator_named_one() {
+		let out = prose(&prose!(
+			"{} is handed {} by a leaks declaration in {}.",
+			attacker(),
+			Prose::term("a"),
+			Prose::principal("Alice")
+		));
+		assert_eq!(
+			out,
+			"\\vpactor{Attacker} is handed \\vpterm{\\vpconst{a}} by a leaks declaration in \\vpactor{Alice}."
+		);
+		let out = prose(&prose!(
+			"{} observes {} on the wire, where it is {}.",
+			attacker(),
+			Prose::term("wire"),
+			Prose::term("HASH(it, wire)")
+		));
+		assert_eq!(
+			out,
+			"\\vpactor{Attacker} observes \\vpterm{\\vpconst{wire}} on the wire, where it is \\vpterm{\\vpprimo{HASH}(\\vpconst{it},\\vpsep \\vpconst{wire})}."
+		);
+	}
+
+	#[test]
+	fn a_possessive_after_a_principal_stays_prose() {
+		let out = prose(&prose!(
+			"{} is successfully used in {} within {}'s state.",
+			Prose::term("s"),
+			Prose::term("DEC(s, e)"),
+			Prose::principal("Bob")
+		));
+		assert_eq!(
+			out,
+			"\\vpterm{\\vpconst{s}} is successfully used in \\vpterm{\\vpprimo{DEC}(\\vpconst{s},\\vpsep \\vpconst{e})} within \\vpactor{Bob}'s state."
+		);
 	}
 }

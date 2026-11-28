@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use super::{
-	Adders, AttemptIdx, Cheapest, Family, HONEST_NODE, Late, NodeIdx, Search, normalize, runs_of,
-	same_installs,
+	Adders, AttemptIdx, Cheapest, Deriver, Family, HONEST_NODE, Late, NodeIdx, Search, normalize,
+	runs_of, same_installs,
 };
 use crate::engine::exec::{Install, Installs};
 use crate::engine::knowledge::{Knowledge, Origin};
@@ -32,6 +32,68 @@ impl<'a, 'b> Search<'a, 'b> {
 		normalize(installs)
 	}
 
+	fn deriver(&self, value: &Value, phase: i32) -> Option<NodeIdx> {
+		let key = match value {
+			Value::Primitive(p) if crate::term::hashing::hashconsed(p) => {
+				Some((Arc::as_ptr(p) as usize, phase))
+			}
+			_ => None,
+		};
+		let Deriver {
+			scanned,
+			mut cheapest,
+		} = key
+			.and_then(|key| self.memo.derivers.borrow().get(&key).copied())
+			.unwrap_or(Deriver {
+				scanned: HONEST_NODE.next(),
+				cheapest: None,
+			});
+		let rank = |n: NodeIdx| (self.nodes[n].installs.len(), n);
+		for n in (scanned.index()..self.nodes.len()).map(NodeIdx::new) {
+			if cheapest.is_none_or(|held| rank(n) < rank(held))
+				&& self.derivable_in(n, value, phase)
+			{
+				cheapest = Some(n);
+			}
+		}
+		if let Some(key) = key {
+			self.memo.derivers.borrow_mut().insert(
+				key,
+				Deriver {
+					scanned: self.nodes.next_index(),
+					cheapest,
+				},
+			);
+		}
+		cheapest
+	}
+
+	fn received_in(&self, slot: SlotIdx, targets: &[RunIdx]) -> i32 {
+		targets
+			.iter()
+			.filter_map(|&run| {
+				let program = &self.cx.program.runs[run];
+				let step = *program.step_of_slot.get(&slot)?;
+				Some(program.steps[step].phase)
+			})
+			.min()
+			.unwrap_or(self.cx.km.max_phase)
+	}
+
+	fn derived(&self, signature: &[(SlotIdx, Value, Vec<RunIdx>)]) -> Option<Vec<NodeIdx>> {
+		let mut chosen: Vec<NodeIdx> = Vec::new();
+		for (slot, value, targets) in signature {
+			let phase = self.received_in(*slot, targets);
+			if self.derivable_in(HONEST_NODE, value, phase)
+				|| chosen.iter().any(|&n| self.derivable_in(n, value, phase))
+			{
+				continue;
+			}
+			chosen.push(self.deriver(value, phase)?);
+		}
+		Some(chosen)
+	}
+
 	fn bases(
 		&self,
 		signature: &[(SlotIdx, Value, Vec<RunIdx>)],
@@ -45,15 +107,7 @@ impl<'a, 'b> Search<'a, 'b> {
 		let mut chosen: Vec<NodeIdx> = Vec::new();
 		let mut emitted: Option<Knowledge> = None;
 		for (slot, value, targets) in signature {
-			let phase = targets
-				.iter()
-				.filter_map(|&run| {
-					let program = &self.cx.program.runs[run];
-					let step = *program.step_of_slot.get(slot)?;
-					Some(program.steps[step].phase)
-				})
-				.min()
-				.unwrap_or(self.cx.km.max_phase);
+			let phase = self.received_in(*slot, targets);
 			if !trusted
 				&& self.derivable_in(HONEST_NODE, value, phase)
 				&& let Some(&run) = targets.first()
@@ -388,6 +442,12 @@ impl<'a, 'b> Search<'a, 'b> {
 				.filter(|sourced| *sourced != bases)
 		{
 			let merged = self.merged(&sourced, installs.clone());
+			self.consider(merged);
+		}
+		if !self.done()
+			&& let Some(derived) = self.derived(&signature).filter(|derived| *derived != bases)
+		{
+			let merged = self.merged(&derived, installs.clone());
 			self.consider(merged);
 		}
 		let first = at;

@@ -229,9 +229,16 @@ struct Retries {
 	wants: Vec<(Installs, Vec<(RunIdx, SlotIdx)>)>,
 }
 
+#[derive(Clone, Copy)]
+struct Deriver {
+	scanned: NodeIdx,
+	cheapest: Option<NodeIdx>,
+}
+
 #[derive(Default)]
 struct Memo {
 	cheapest: std::cell::RefCell<IdMap<(usize, i32), Cheapest>>,
+	derivers: std::cell::RefCell<IdMap<(usize, i32), Deriver>>,
 	late: std::cell::RefCell<IdMap<(RunIdx, StepIdx), Late>>,
 	additions: std::cell::RefCell<Additions>,
 	holders: IdMap<SlotIdx, Holders>,

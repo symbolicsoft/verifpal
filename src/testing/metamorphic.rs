@@ -14,8 +14,9 @@ use crate::verify::VerifyResult;
 
 const SESSIONS: u8 = 1;
 
-const COSTLY_MODELS: [&str; 9] = [
+const COSTLY_MODELS: [&str; 10] = [
 	"concat_split_replay.vp",
+	"inspect_ta.vp",
 	"junglegym_deep_ratchet.vp",
 	"junglegym_hybrid_pq.vp",
 	"junglegym_phase_cascade.vp",

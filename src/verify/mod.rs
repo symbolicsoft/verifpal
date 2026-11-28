@@ -6,8 +6,8 @@ pub(crate) mod record;
 pub(crate) mod result;
 
 pub(crate) use result::{
-	Envelope, QueryOptionResult, ScenarioSummary, StepKind, Subtype, TraceStep, TraceValue,
-	Truncation, VerifyResult,
+	Envelope, Mention, Prose, QueryOptionResult, ScenarioSummary, StepKind, Subtype, TraceStep,
+	TraceValue, Truncation, VerifyResult, prose,
 };
 
 use std::sync::Arc;

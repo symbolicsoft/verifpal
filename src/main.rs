@@ -672,12 +672,12 @@ fn pretty_file_changed(model: &str, output: &str, write: bool) -> std::io::Resul
 	Ok(true)
 }
 
-fn main() {
+fn run() -> i32 {
 	let cli = Cli::try_parse().unwrap_or_else(|e| {
 		let _ = e.print();
 		std::process::exit(if e.use_stderr() { EXIT_ERROR } else { 0 })
 	});
-	let status = match cli.command {
+	match cli.command {
 		Commands::Verify(args) => run_verify(args),
 		Commands::Pretty {
 			models,
@@ -709,7 +709,11 @@ fn main() {
 			0
 		}
 		Commands::Man { output } => status(run_man(output)),
-	};
+	}
+}
+
+fn main() {
+	let status = verifpal::on_analysis_stack(run);
 	if status != 0 {
 		std::process::exit(status);
 	}

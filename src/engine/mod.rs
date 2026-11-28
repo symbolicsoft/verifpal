@@ -15,7 +15,7 @@ use crate::protocol::SlotIdx;
 use crate::syntax::{AttackerKind, Model, PrincipalId, Query, VResult, VerifpalError};
 use crate::term::Value;
 use crate::verify::context::VerifyContext;
-use crate::verify::{QueryOptionResult, VerifyResult};
+use crate::verify::{Prose, QueryOptionResult, VerifyResult, prose};
 use exec::{Context, Execution, Install, Installs, execute};
 use judgment::{Judge, Violation};
 use program::Program;
@@ -194,9 +194,11 @@ fn report(
 		.filter_map(|option| {
 			let c = option.message.constant().ok()?;
 			Some(QueryOptionResult {
-				summary: format!(
+				summary: prose!(
 					"{} still sends {} to {}, so the failure counts.",
-					option.message.sender_name, c, option.message.recipient_name,
+					Prose::principal(&option.message.sender_name),
+					Prose::term(c),
+					Prose::principal(&option.message.recipient_name)
 				),
 			})
 		})
@@ -209,7 +211,7 @@ fn report(
 	out.set_summary(
 		&narrator.trace(),
 		std::mem::take(&mut narrator.steps),
-		&conclusion,
+		conclusion,
 	);
 	crate::verify::record::record_verdict(ctx, &out, verdict);
 }

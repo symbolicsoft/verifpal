@@ -32,7 +32,6 @@ impl Head {
 #[derive(Default)]
 pub(super) struct Reach {
 	heads: Vec<Head>,
-	anything: bool,
 }
 
 fn reach(p: &Arc<Primitive>, seen: &mut IdMap<usize, Arc<Reach>>) -> Arc<Reach> {
@@ -61,14 +60,9 @@ fn reach(p: &Arc<Primitive>, seen: &mut IdMap<usize, Arc<Reach>>) -> Arc<Reach> 
 				let Some(argument) = p.arguments.get(index) else {
 					continue;
 				};
-				match Head::of(argument) {
-					Some(head) => out.heads.push(head),
-					None => out.anything = true,
-				}
+				out.heads.extend(Head::of(argument));
 				if let Value::Primitive(inner) = argument {
-					let inner = reach(inner, seen);
-					out.heads.extend(inner.heads.iter().copied());
-					out.anything |= inner.anything;
+					out.heads.extend(reach(inner, seen).heads.iter().copied());
 				}
 			}
 		}
@@ -205,8 +199,7 @@ impl<'a> Deducer<'a> {
 			let Some(reach) = reach else {
 				continue;
 			};
-			if !reach.anything && wanted.is_some_and(|key| reach.heads.binary_search(&key).is_err())
-			{
+			if wanted.is_some_and(|key| reach.heads.binary_search(&key).is_err()) {
 				continue;
 			}
 			out.extend(self.solve_decomposition_from(term, goal, s, &mut memo));
@@ -255,6 +248,9 @@ impl<'a> Deducer<'a> {
 		let mut out = Vec::new();
 		for (revealed, given, annotated) in routes {
 			for value in revealed {
+				if matches!(value, Value::Variable(_)) {
+					continue;
+				}
 				let mut frontier: Vec<_> = match_values(&value, goal, s).collect();
 				let constructible: Vec<_> = frontier
 					.iter()

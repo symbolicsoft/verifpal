@@ -189,7 +189,7 @@ impl Runner {
 		let sender = self.sender.clone();
 		let verdicts = Arc::clone(&self.verdicts);
 		let reports = self.reports.0.clone();
-		let worker = std::thread::Builder::new().stack_size(ANALYSIS_STACK);
+		let worker = std::thread::Builder::new().stack_size(crate::util::parallel::ANALYSIS_STACK);
 		let uri = key.clone();
 		let spawned = worker.spawn(move || {
 			let _done = Finished(Arc::clone(&live));
@@ -235,8 +235,6 @@ impl Runner {
 		self.running.insert(uri, (running, worker));
 	}
 }
-
-const ANALYSIS_STACK: usize = 256 << 20;
 
 struct Finished(Arc<Live>);
 

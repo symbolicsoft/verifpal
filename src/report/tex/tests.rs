@@ -6,8 +6,10 @@ use crate::report::{
 	Assumption, Binding, Computation, DiagramRow, DiagramValue, EnvelopeReport, ScenarioReport,
 	SourceRange,
 };
+use crate::verify::Mention;
 use crate::verify::StepKind;
 use crate::verify::TraceValue;
+use crate::verify::prose;
 
 const GOLDEN_SOURCE: &str = concat!(
 	"attacker[active]\n\n",
@@ -28,8 +30,20 @@ fn envelope(summary: &str, truncations: Vec<String>) -> EnvelopeReport {
 	}
 }
 
-fn step(text: &str) -> TraceStep {
-	TraceStep::new(StepKind::Derive, text.to_string())
+fn step(text: Prose) -> TraceStep {
+	TraceStep::new(StepKind::Derive, text)
+}
+
+fn attacker() -> Prose {
+	Prose::principal("Attacker")
+}
+
+fn alice() -> Prose {
+	Prose::principal("Alice")
+}
+
+fn bob() -> Prose {
+	Prose::principal("Bob")
 }
 
 fn golden_run() -> Run {
@@ -45,15 +59,26 @@ fn golden_run() -> Run {
 			column: 2,
 		},
 		summary: "m is obtained by Attacker.".to_string(),
-		conclusion: "m is obtained by Attacker, so confidentiality? m does not hold.".to_string(),
+		conclusion: prose!(
+			"m is obtained by {}, so confidentiality? m does not hold.",
+			attacker()
+		),
 		subtype: None,
 		steps: vec![],
-		preconditions: vec!["Bob still sends ack to Alice, so the failure counts.".to_string()],
+		preconditions: vec![prose!(
+			"{} still sends ack to {}, so the failure counts.",
+			bob(),
+			alice()
+		)],
 		generated: false,
 		variants: 1,
 	};
 	broken.steps = vec![
-		step("Attacker constructs PUBKEY(nil) from nil."),
+		step(prose!(
+			"{} constructs {} from nil.",
+			attacker(),
+			Prose::term("PUBKEY(nil)")
+		)),
 		TraceStep {
 			principal: Some("Bob".to_string()),
 			values: vec![TraceValue {
@@ -62,12 +87,26 @@ fn golden_run() -> Run {
 				was: None,
 				guarded: false,
 			}],
-			..step("Attacker is handed b by a leaks declaration in Bob.")
+			..step(prose!(
+				"{} is handed {} by a leaks declaration in {}.",
+				attacker(),
+				Prose::term("b"),
+				bob()
+			))
 		},
-		step("Attacker obtains ga on the wire."),
+		step(prose!(
+			"{} obtains {} on the wire.",
+			attacker(),
+			Prose::term("ga")
+		)),
 		TraceStep {
 			kind: StepKind::Mutations,
-			text: "Attacker replaces ga with PUBKEY(nil).".to_string(),
+			text: prose!(
+				"{} replaces {} with {}.",
+				attacker(),
+				Prose::term("ga"),
+				Prose::term("PUBKEY(nil)")
+			),
 			sender: Some("Alice".to_string()),
 			recipient: Some("Bob".to_string()),
 			principal: None,
@@ -88,15 +127,26 @@ fn golden_run() -> Run {
 		},
 		TraceStep {
 			kind: StepKind::Gate,
-			text: "Bob's AEAD_DEC(k, n, e, ad)? check passes on an attacker-controlled key."
-				.to_string(),
+			text: prose!(
+				"{}'s {} check passes on an attacker-controlled key.",
+				bob(),
+				Prose::term("AEAD_DEC(k, n, e, ad)?")
+			),
 			sender: None,
 			recipient: None,
 			principal: Some("Bob".to_string()),
 			values: vec![],
 		},
-		step("Attacker computes DH_KEX(PUBKEY(a), nil), obtaining k."),
-		step("Attacker decrypts e, obtaining m."),
+		step(prose!(
+			"{} computes {}, obtaining k.",
+			attacker(),
+			Prose::term("DH_KEX(PUBKEY(a), nil)")
+		)),
+		step(prose!(
+			"{} decrypts {}, obtaining m.",
+			attacker(),
+			Prose::term("e")
+		)),
 	];
 	let holding = QueryReport {
 		query: "authentication? Alice -> Bob: e".to_string(),
@@ -113,7 +163,7 @@ fn golden_run() -> Run {
 			column: 2,
 		},
 		summary: String::new(),
-		conclusion: String::new(),
+		conclusion: Prose::default(),
 		subtype: None,
 		steps: vec![],
 		preconditions: vec![],
@@ -212,6 +262,56 @@ fn run_of(path: &str) -> Run {
 				std::slice::from_ref(&source),
 			)
 		}
+	}
+}
+
+const WORDS: &str = concat!(
+	"attacker[active]\n",
+	"principal Alice[\n\tknows private a, s\n\tgenerates m, it, wire\n",
+	"\te = ENC(a, CONCAT(m, it, wire))\n\tleaks a\n]\n",
+	"Alice -> Bob: e\n",
+	"principal Bob[\n\tknows private a, s\n\td = DEC(a, e)\n\tx, y, z = SPLIT(d)?\n]\n",
+	"queries[\n\tconfidentiality? m\n\tauthentication? Alice -> Bob: e\n]\n"
+);
+
+fn run_of_source(name: &str, source: &str) -> Run {
+	let model = crate::syntax::parser::parse_string(name, source).expect("parses");
+	let (report, source) = crate::verify::verify_parsed(model, 1, false).expect("verifies");
+	Run::of(
+		"0.0.0",
+		&[(name.to_string(), Ok(report))],
+		std::slice::from_ref(&source),
+	)
+}
+
+#[test]
+fn a_word_of_prose_is_never_set_as_the_constant_it_happens_to_spell() {
+	let tex = tex_report(&run_of_source("words.vp", WORDS));
+	for line in [
+		"\\item \\vpactor{Attacker} observes \\vpterm{\\vpconst{e}} on the wire.\n",
+		"\\item \\vpactor{Attacker} is handed \\vpterm{\\vpconst{a}} by a leaks declaration in \\vpactor{Alice}.\n",
+		"\\item \\vpactor{Attacker} opens \\vpterm{\\vpconst{e}} with \\vpterm{\\vpconst{a}}, obtaining \\vpterm{\\vpconst{d}}.\n",
+		"\\item \\vpactor{Attacker} constructs \\vpterm{\\vpconst{d}}, where it is \\vpterm{\\vpprimo{CONCAT}(\\vpconst{nil},\\vpsep \\vpconst{nil})}.\n",
+		"\\noindent \\vpterm{\\vpconst{e}} (\\vpterm{\\vpprimo{ENC}(\\vpconst{a},\\vpsep \\vpconst{d})}), sent by \\vpactor{Attacker} and not by \\vpactor{Alice}, is successfully used in \\vpterm{\\vpprimo{DEC}(\\vpconst{a},\\vpsep \\vpconst{e})} within \\vpactor{Bob}'s state.\n",
+	] {
+		assert!(tex.contains(line), "the document lacks {line:?}:\n{tex}");
+	}
+	let narrated: Vec<&str> = tex
+		.lines()
+		.filter(|line| line.starts_with("\\item ") || line.starts_with("\\noindent \\vpterm"))
+		.collect();
+	assert!(narrated.len() >= 10, "{narrated:?}");
+	for line in narrated {
+		for word in ["s", "it", "wire"] {
+			assert!(
+				!line.contains(&format!("\\vpconst{{{word}}}")),
+				"no sentence of these traces is about {word}, yet one sets it as a term: {line}"
+			);
+		}
+		assert!(
+			!line.contains("by \\vpterm{\\vpconst{a}} leaks"),
+			"an article is set as the constant a: {line}"
+		);
 	}
 }
 
@@ -320,7 +420,7 @@ fn dropped_run() -> Run {
 			principal: Some("Bob".to_string()),
 			..TraceStep::new(
 				StepKind::Idle,
-				"Bob never starts a session in this execution.".to_string(),
+				prose!("{} never starts a session in this execution.", bob()),
 			)
 		},
 		TraceStep {
@@ -335,7 +435,14 @@ fn dropped_run() -> Run {
 			}],
 			..TraceStep::new(
 				StepKind::Drop,
-				"Attacker drops e (Alice to Bob), and Bob continues without it.".to_string(),
+				prose!(
+					"{} drops {} ({} to {}), and {} continues without it.",
+					attacker(),
+					Prose::term("e"),
+					alice(),
+					bob(),
+					bob()
+				),
 			)
 		},
 		TraceStep {
@@ -349,8 +456,14 @@ fn dropped_run() -> Run {
 			}],
 			..TraceStep::new(
 				StepKind::Replay,
-				"Attacker replays e (Alice to Bob) from another session, where it is e."
-					.to_string(),
+				prose!(
+					"{} replays {} ({} to {}) from another session, where it is {}.",
+					attacker(),
+					Prose::term("e"),
+					alice(),
+					bob(),
+					Prose::term("e")
+				),
 			)
 		},
 	];
@@ -712,6 +825,37 @@ fn every_term_in_the_corpus_round_trips_through_the_math_parser() {
 			continue;
 		};
 		for q in &a.queries {
+			let sentences = q
+				.steps
+				.iter()
+				.map(|s| &s.text)
+				.chain([&q.conclusion])
+				.chain(&q.preconditions);
+			for (mention, piece) in sentences.flat_map(|sentence| sentence.pieces()) {
+				match mention {
+					Some(Mention::Term) => {
+						seen += 1;
+						assert!(
+							math::framed(piece).is_some(),
+							"{path}: the math parser cannot read {piece:?}"
+						);
+					}
+					Some(Mention::Primitive) => assert!(
+						crate::primitive::names().contains(&piece),
+						"{path}: {piece:?} is named as a primitive and is none"
+					),
+					Some(Mention::Principal) => assert!(
+						piece.starts_with(|c: char| c.is_ascii_uppercase()),
+						"{path}: {piece:?} is named as a principal"
+					),
+					None => assert!(
+						crate::primitive::names()
+							.iter()
+							.all(|name| !piece.contains(&format!("{name}("))),
+						"{path}: a sentence leaves a term among its words: {piece:?}"
+					),
+				}
+			}
 			for s in &q.steps {
 				for v in &s.values {
 					for text in [Some(&v.name), v.installed.as_ref(), v.was.as_ref()]

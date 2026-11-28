@@ -17,7 +17,7 @@ use crate::syntax::{Block, Declaration, Expression, Span};
 use crate::term::Value;
 use crate::util::collections::append_unique;
 use crate::util::text::{article, plural};
-use crate::verify::{TraceStep, VerifyReport, VerifyResult};
+use crate::verify::{Prose, TraceStep, VerifyReport, VerifyResult};
 
 pub(crate) const DISCLAIMER: &str = "Verifpal is sound but incomplete. Every attack shown here is a genuine attack on the model \
 	 as written; a query reported as holding means no attack was found within the search this \
@@ -168,11 +168,11 @@ pub(crate) struct QueryReport {
 	pub envelope: EnvelopeReport,
 	pub range: SourceRange,
 	pub summary: String,
-	pub conclusion: String,
+	pub conclusion: Prose,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub subtype: Option<String>,
 	pub steps: Vec<TraceStep>,
-	pub preconditions: Vec<String>,
+	pub preconditions: Vec<Prose>,
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	pub generated: bool,
 	pub variants: usize,

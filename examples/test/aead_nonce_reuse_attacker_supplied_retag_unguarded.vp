@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+// Expected: a0 at one session, a1 at two.
+//
+// aead_nonce_reuse_attacker_supplied_retag.vp with the challenge unguarded
+// too. Removing a guard cannot lose the attack: the attacker still hands
+// Alice's second run Bob's first nonce, her two ciphertexts share key and
+// nonce, and it re-tags the second under Bob's first challenge, which Bob
+// accepts as m#2. With t replaceable, an execution in which Alice herself
+// emits the re-tagged ciphertext also exists, and the search once took its
+// supporting installs only from that execution, where the forgery is no
+// forgery: the pair must also be sought where the value is derived, not only
+// where it is held. One session has one ciphertext under the key and nothing
+// to re-tag.
+attacker[active]
+
+principal Bob[
+	generates nb, t
+]
+
+Bob -> Alice: nb, t
+
+principal Alice[
+	knows private k
+	generates m
+	e = AEAD_ENC(k, nb, m, t)
+]
+
+Alice -> Bob: e
+
+principal Bob[
+	knows private k
+	d = AEAD_DEC(k, nb, e, t)?
+	h = HASH(d)
+]
+
+queries[
+	authentication? Alice -> Bob: e
+]

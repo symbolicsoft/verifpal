@@ -37,9 +37,9 @@ fn query(kind: &str, text: &str, resolved: bool) -> QueryReport {
 		},
 		summary: String::new(),
 		conclusion: if resolved {
-			"m1 is obtained by Attacker.".to_string()
+			"m1 is obtained by Attacker.".into()
 		} else {
-			String::new()
+			Default::default()
 		},
 		subtype: None,
 		steps: vec![],
@@ -50,13 +50,13 @@ fn query(kind: &str, text: &str, resolved: bool) -> QueryReport {
 }
 
 fn derive(text: &str) -> TraceStep {
-	TraceStep::new(StepKind::Derive, text.to_string())
+	TraceStep::new(StepKind::Derive, text.into())
 }
 
 fn mutation() -> TraceStep {
 	TraceStep {
 		kind: StepKind::Mutations,
-		text: "Attacker replaces ga with PUBKEY(nil).".to_string(),
+		text: "Attacker replaces ga with PUBKEY(nil).".into(),
 		sender: Some("Alice".to_string()),
 		recipient: Some("Bob".to_string()),
 		principal: None,
@@ -72,7 +72,7 @@ fn mutation() -> TraceStep {
 fn gate() -> TraceStep {
 	TraceStep {
 		kind: StepKind::Gate,
-		text: "Bob's AEAD_DEC(k, n, e, ad)? passes.".to_string(),
+		text: "Bob's AEAD_DEC(k, n, e, ad)? passes.".into(),
 		sender: None,
 		recipient: None,
 		principal: Some("Bob".to_string()),
@@ -649,7 +649,7 @@ fn an_attack_diagram_leaves_out_a_leak_the_trace_only_mentions() {
 		mutation(),
 		TraceStep::new(
 			StepKind::Resolves,
-			"In this state k resolves to HASH(sk).".to_string(),
+			"In this state k resolves to HASH(sk).".into(),
 		),
 	]);
 	assert!(
@@ -663,7 +663,7 @@ fn a_replacement_step_says_what_the_narrator_said_about_it() {
 	let mut step = mutation();
 	step.text = "Attacker replaces h (sent by Bob to Alice) with HASH(c, sid). (Bob does not \
 		send this message in this execution)"
-		.to_string();
+		.into();
 	let mut q = query("authentication", "a? B -> A: h", true);
 	q.steps = vec![step];
 	let html = one(analysis("active", "a1", vec![q]));
@@ -687,7 +687,7 @@ fn a_dropped_value_and_an_unstarted_run_are_listed_and_drawn_as_themselves() {
 		principal: Some("Bob".to_string()),
 		..TraceStep::new(
 			StepKind::Idle,
-			"Bob never starts a session in this execution.".to_string(),
+			"Bob never starts a session in this execution.".into(),
 		)
 	};
 	let drop = TraceStep {
@@ -702,7 +702,7 @@ fn a_dropped_value_and_an_unstarted_run_are_listed_and_drawn_as_themselves() {
 		}],
 		..TraceStep::new(
 			StepKind::Drop,
-			"Attacker drops ga (Alice to Bob), and Bob continues without it.".to_string(),
+			"Attacker drops ga (Alice to Bob), and Bob continues without it.".into(),
 		)
 	};
 	let mut q = query("authentication", "a? A -> B: ga", true);
@@ -789,7 +789,7 @@ fn a_failed_model_renders_its_error_escaped_and_claims_no_verdicts() {
 #[test]
 fn every_string_that_reaches_the_page_is_escaped_by_its_type() {
 	let mut q = query("confidentiality", "confidentiality? <b>m</b>", true);
-	q.conclusion = "\"quoted\" & <angled>".to_string();
+	q.conclusion = "\"quoted\" & <angled>".into();
 	q.steps = vec![derive("<img src=x>")];
 	let html = one(analysis("active", "c1", vec![q]));
 	assert!(html.contains("confidentiality? &lt;b&gt;m&lt;/b&gt;"));
@@ -1087,7 +1087,7 @@ fn golden_run() -> Run {
 	tokens.sort_by_key(|t| t.span.start);
 
 	let mut broken = query("confidentiality", "confidentiality? m", true);
-	broken.conclusion = "m is obtained by Attacker.".to_string();
+	broken.conclusion = "m is obtained by Attacker.".into();
 	broken.range = SourceRange {
 		start: GOLDEN_SOURCE.find("confidentiality? m").unwrap(),
 		end: GOLDEN_SOURCE.find("confidentiality? m").unwrap() + 18,
@@ -1095,7 +1095,7 @@ fn golden_run() -> Run {
 		column: 2,
 	};
 	broken.variants = 1;
-	broken.preconditions = vec!["Bob still sends ack to Alice, so the failure counts.".to_string()];
+	broken.preconditions = vec!["Bob still sends ack to Alice, so the failure counts.".into()];
 	broken.steps = vec![
 		derive("Attacker constructs PUBKEY(nil)."),
 		derive("Attacker observes ga on the wire."),
@@ -1103,7 +1103,7 @@ fn golden_run() -> Run {
 		gate(),
 		TraceStep {
 			kind: StepKind::Replay,
-			text: "Attacker replays gb from another session.".to_string(),
+			text: "Attacker replays gb from another session.".into(),
 			sender: Some("Bob".to_string()),
 			recipient: Some("Alice".to_string()),
 			principal: None,

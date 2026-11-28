@@ -33,6 +33,8 @@ pub use report::Run;
 pub use report::html::html_report;
 pub use report::tex::tex_report;
 pub use syntax::pretty::{diagram, pretty_print};
+#[cfg(feature = "cli")]
+pub use util::parallel::on_analysis_stack;
 pub use verify::{VerifyReport, verify_report_with_source_opts};
 #[cfg(feature = "wasm")]
 pub use wasm::{

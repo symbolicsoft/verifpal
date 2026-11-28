@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+// Expected: a0 at one session and at two.
+//
+// aead_nonce_reuse_attacker_supplied_retag_unguarded.vp with Alice mixing a
+// fresh value of her own into the nonce. Whatever nonce and challenge the
+// attacker hands her runs, no two of her ciphertexts share key and nonce, so
+// there is no pair to re-tag from, and a ciphertext Bob accepts is one Alice
+// sealed for exactly the nonce and challenge he checks.
+attacker[active]
+
+principal Bob[
+	generates nb, t
+]
+
+Bob -> Alice: nb, t
+
+principal Alice[
+	knows private k
+	generates m, na
+	e = AEAD_ENC(k, HASH(nb, na), m, t)
+]
+
+Alice -> Bob: na, e
+
+principal Bob[
+	knows private k
+	d = AEAD_DEC(k, HASH(nb, na), e, t)?
+	h = HASH(d)
+]
+
+queries[
+	authentication? Alice -> Bob: e
+]

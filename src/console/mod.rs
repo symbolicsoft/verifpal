@@ -462,7 +462,7 @@ fn result_summary_plain(
 		output.push_str(&format!("\n{TRACE_INDENT}{summary}"));
 	}
 	for o in option_results {
-		output.push_str(&format!("\n{TRACE_INDENT}! {}", o.summary));
+		output.push_str(&format!("\n{TRACE_INDENT}! {}", &*o.summary));
 	}
 	output
 }

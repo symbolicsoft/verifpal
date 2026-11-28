@@ -576,7 +576,7 @@ mod tests {
 				column: 1,
 			},
 			summary: String::new(),
-			conclusion: String::new(),
+			conclusion: Default::default(),
 			subtype: None,
 			steps,
 			preconditions: vec![],
@@ -611,7 +611,7 @@ mod tests {
 	}
 
 	fn derive(text: &str) -> TraceStep {
-		TraceStep::new(StepKind::Derive, text.to_string())
+		TraceStep::new(StepKind::Derive, text.into())
 	}
 
 	fn named(name: &str, guarded: bool) -> TraceValue {
@@ -628,7 +628,7 @@ mod tests {
 			sender: Some(from.to_string()),
 			recipient: Some(to.to_string()),
 			values,
-			..TraceStep::new(kind, String::new())
+			..TraceStep::new(kind, Default::default())
 		}
 	}
 
@@ -636,7 +636,7 @@ mod tests {
 		TraceStep {
 			principal: Some(principal.to_string()),
 			values,
-			..TraceStep::new(kind, String::new())
+			..TraceStep::new(kind, Default::default())
 		}
 	}
 
@@ -698,7 +698,7 @@ mod tests {
 		let q = query(vec![
 			derive("one"),
 			derive("two"),
-			TraceStep::new(StepKind::Mutations, "swap".to_string()),
+			TraceStep::new(StepKind::Mutations, "swap".into()),
 			derive("three"),
 		]);
 		let groups = staged(&q);
@@ -723,7 +723,7 @@ mod tests {
 		] {
 			let q = query(vec![
 				derive("one"),
-				TraceStep::new(kind, String::new()),
+				TraceStep::new(kind, Default::default()),
 				derive("two"),
 			]);
 			let groups = staged(&q);
@@ -775,13 +775,10 @@ mod tests {
 	fn a_state_the_judge_reads_is_no_step_of_the_attack() {
 		let q = query(vec![
 			routed(StepKind::Mutations, "Bob", "Carol", vec![named("x", false)]),
-			TraceStep::new(
-				StepKind::Resolves,
-				"In this state s resolves to s.".to_string(),
-			),
+			TraceStep::new(StepKind::Resolves, "In this state s resolves to s.".into()),
 			TraceStep::new(
 				StepKind::Static,
-				"No value x is built from is generated fresh: s.".to_string(),
+				"No value x is built from is generated fresh: s.".into(),
 			),
 		]);
 		let chart = Chart::attack(&q, &model(RELAY, vec![])).expect("a chart");
@@ -793,10 +790,7 @@ mod tests {
 		let unused = query(vec![
 			derive("Attacker constructs nil."),
 			routed(StepKind::Mutations, "Bob", "Carol", vec![named("x", false)]),
-			TraceStep::new(
-				StepKind::Resolves,
-				"In this state s resolves to s.".to_string(),
-			),
+			TraceStep::new(StepKind::Resolves, "In this state s resolves to s.".into()),
 		]);
 		let m = model(RELAY, vec![]);
 		assert!(

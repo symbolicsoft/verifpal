@@ -17,6 +17,7 @@ use crate::term::hashing::TermSet;
 use crate::term::{Constant, Primitive, PrimitiveId, Value, ValueId};
 use crate::theory::{AttackerState, can_break_weak, can_reconstruct_primitive, obtainable};
 use crate::util::{IdMap, IdSet};
+use crate::verify::{Prose, prose};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LinkKind {
@@ -54,7 +55,7 @@ pub(crate) struct Link {
 }
 
 impl Link {
-	pub(crate) fn describe(&self, render: impl Fn(&Value) -> String) -> String {
+	pub(crate) fn describe(&self, render: impl Fn(&Value) -> Prose) -> Prose {
 		let term = render(&self.value);
 		let [a, b] = self.legs.each_ref().map(|legs| {
 			let whole = legs.first().map_or(&self.value, |leg| &leg.from);
@@ -64,20 +65,30 @@ impl Link {
 		let through = [a, b]
 			.iter()
 			.any(|(whole, on)| !on.equivalent(whole, true))
-			.then(|| format!("through {} and {}", render(a.1), render(b.1)));
-		let name = crate::primitive::name;
+			.then(|| prose!("through {} and {}", render(a.1), render(b.1)));
+		let name = |id| Prose::primitive(crate::primitive::name(id));
 		match (self.kind, through) {
-			(LinkKind::Equal, _) => format!("because both are the same value ({term})"),
-			(LinkKind::Shared | LinkKind::Contained, _) => format!("via {term}"),
+			(LinkKind::Equal, _) => prose!("because both are the same value ({})", term),
+			(LinkKind::Shared | LinkKind::Contained, _) => prose!("via {}", term),
 			(LinkKind::SameKey(id), None) => {
-				format!("because {} succeeds for both under {term}", name(id))
+				prose!("because {} succeeds for both under {}", name(id), term)
 			}
 			(LinkKind::SameKey(id), Some(through)) => {
-				format!("{through}, for which {} succeeds under {term}", name(id))
+				prose!(
+					"{}, for which {} succeeds under {}",
+					through,
+					name(id),
+					term
+				)
 			}
-			(LinkKind::Confirmed(id), None) => format!("via {term}, which {} confirms", name(id)),
+			(LinkKind::Confirmed(id), None) => prose!("via {}, which {} confirms", term, name(id)),
 			(LinkKind::Confirmed(id), Some(through)) => {
-				format!("{through}, linked via {term}, which {} confirms", name(id))
+				prose!(
+					"{}, linked via {}, which {} confirms",
+					through,
+					term,
+					name(id)
+				)
 			}
 		}
 	}

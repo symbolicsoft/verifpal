@@ -177,7 +177,7 @@ impl<'a> Deducer<'a> {
 		let debug = crate::solve::debugging();
 		let mut out = Vec::new();
 		let mut combined = vec![base.clone()];
-		for slots in groups {
+		for slots in &groups {
 			if debug {
 				eprintln!("[search] constraints {:?}", slots);
 			}
@@ -243,7 +243,12 @@ impl<'a> Deducer<'a> {
 				})
 				.collect();
 			let frontier = crate::solve::vars::dedupe_slots(frontier);
-			combined = combine(&combined, &frontier);
+			let contained = groups.iter().any(|other| {
+				other.len() > slots.len() && slots.iter().all(|slot| other.contains(slot))
+			});
+			if !contained {
+				combined = combine(&combined, &frontier);
+			}
 			out.extend(frontier);
 		}
 		out.extend(combined);

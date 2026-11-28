@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: c1 at one session and at two.
+//
+// A key server derives the key of the identity named in a sealed request and
+// returns it sealed to the public key the same request names. Nothing ties
+// that key to the identity, so the attacker asks for Carol's key under a
+// public key of its own, opens the reply and reads what Carol encrypts.
+// The reply's key and its content both come out of one decrypted request:
+// the deducer shapes the reply's key as the attacker's and must then read
+// what that reply reveals with the request substituted and reduced, or the
+// revealed HASH(master, SPLIT(PKE_DEC(s, req))|0) never matches Carol's key.
+attacker[active]
+
+principal Server[
+	knows private s, master
+	pks = PUBKEY(s)
+]
+
+principal Carol[
+	knows private master
+	knows public carol
+	kc = HASH(master, carol)
+	generates mc
+	ec = ENC(kc, mc)
+]
+
+Carol -> Dave: ec
+
+principal Dave[
+	knows private master
+	knows public carol
+	md = DEC(HASH(master, carol), ec)
+]
+
+principal Alice[
+	knows private a
+	knows public alice
+	pka = PUBKEY(a)
+]
+
+Server -> Alice: [pks]
+
+principal Alice[
+	req = PKE_ENC(pks, CONCAT(alice, pka))
+]
+
+Alice -> Server: req
+
+principal Server[
+	id, pkr = SPLIT(PKE_DEC(s, req))
+	k = HASH(master, id)
+	resp = PKE_ENC(pkr, k)
+]
+
+Server -> Alice: resp
+
+principal Alice[
+	ka = PKE_DEC(a, resp)
+]
+
+queries[
+	confidentiality? mc
+]

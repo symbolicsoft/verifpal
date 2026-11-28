@@ -10,13 +10,13 @@ use super::program::{DeliveryIdx, Event, RunIdx};
 use super::unlink::Link;
 use crate::primitive::Capability;
 use crate::protocol::{ProtocolTrace, SlotIdx};
-use crate::syntax::names::copy_base_name;
+use crate::syntax::names::{ATTACKER_NAME, copy_base_name};
 use crate::syntax::{PrincipalId, Query, Span};
 use crate::term::{Constant, Primitive, Value, ValueId};
 use crate::theory::{DerivationRecord, masked};
 use crate::util::IdMap;
 use crate::verify::StepKind;
-use crate::verify::{Subtype, TraceStep, TraceValue};
+use crate::verify::{Prose, Subtype, TraceStep, TraceValue, prose};
 
 pub(crate) struct Narrator<'a, 'b> {
 	cx: &'a Context<'b>,
@@ -121,6 +121,10 @@ impl Names {
 	}
 }
 
+fn attacker() -> Prose {
+	Prose::principal(ATTACKER_NAME)
+}
+
 fn head(p: &Primitive) -> String {
 	match crate::primitive::threshold(p.id) {
 		Some(_) => format!("{}[{}]", crate::primitive::name(p.id), p.threshold),
@@ -197,27 +201,63 @@ impl<'a, 'b> Narrator<'a, 'b> {
 	}
 
 	fn disclosure(&self, v: &Value) -> Option<Origin> {
+		self.disclosed_in(&self.ex.order[..self.cutoff], v, |_, _| true)
+	}
+
+	fn beside(&self, v: &Value) -> Option<Origin> {
 		let program = self.cx.program;
-		self.ex.order[..self.cutoff]
+		let taken = self.ex.order.get(self.cutoff)?;
+		let Event::Recv(d) = program.runs[taken.run].steps[taken.step].event else {
+			return None;
+		};
+		if self.within.is_some()
+			|| !crate::term::subterms(v).any(|term| self.ex.knowledge.proven(term))
+		{
+			return None;
+		}
+		let later = &self.ex.order[self.cutoff..];
+		let ends = later
 			.iter()
-			.find_map(
-				|&Taken { run, step, .. }| match program.runs[run].steps[step].event {
-					Event::Leak(slot) => self.ex.runs[run]
-						.held(slot)
-						.is_some_and(|h| h.value.equivalent(v, true))
-						.then_some(Origin::Leak { run, slot }),
-					Event::Send(d) => {
-						let sent = self.ex.sent[d].as_ref()?;
-						program.deliveries[d]
-							.slots
-							.iter()
-							.zip(sent)
-							.find(|(_, value)| value.equivalent(v, true))
-							.map(|(&(slot, _), _)| Origin::Wire { run, slot })
-					}
-					_ => None,
-				},
-			)
+			.position(|step| step.phase != taken.phase)
+			.unwrap_or(later.len());
+		let receive = &program.deliveries[d].slots;
+		self.disclosed_in(&later[..ends], v, |run, slot| {
+			let discloser = &self.ex.runs[run];
+			discloser
+				.held(slot)
+				.is_some_and(|held| !held.authored && held.fed.is_empty())
+				&& !receive
+					.iter()
+					.any(|&(at, _)| discloser.past.contains(&(taken.run, at)))
+		})
+	}
+
+	fn disclosed_in(
+		&self,
+		steps: &[Taken],
+		v: &Value,
+		counts: impl Fn(RunIdx, SlotIdx) -> bool,
+	) -> Option<Origin> {
+		let program = self.cx.program;
+		steps.iter().find_map(|&Taken { run, step, .. }| {
+			match program.runs[run].steps[step].event {
+				Event::Leak(slot) => (self.ex.runs[run]
+					.held(slot)
+					.is_some_and(|h| h.value.equivalent(v, true))
+					&& counts(run, slot))
+				.then_some(Origin::Leak { run, slot }),
+				Event::Send(d) => {
+					let sent = self.ex.sent[d].as_ref()?;
+					program.deliveries[d]
+						.slots
+						.iter()
+						.zip(sent)
+						.find(|&(&(slot, _), value)| value.equivalent(v, true) && counts(run, slot))
+						.map(|(&(slot, _), _)| Origin::Wire { run, slot })
+				}
+				_ => None,
+			}
+		})
 	}
 
 	fn available(&self, v: &Value) -> bool {
@@ -278,44 +318,47 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		}
 	}
 
-	pub(crate) fn term(&self, v: &Value, exclude: &[&str]) -> String {
-		self.named(&self.names, v, exclude)
+	pub(crate) fn term(&self, v: &Value, exclude: &[&str]) -> Prose {
+		Prose::term(self.named(&self.names, v, exclude))
 	}
 
-	pub(crate) fn spelled(&self, v: &Value, exclude: &[&str]) -> String {
-		self.spell(&self.names, v, exclude)
+	pub(crate) fn spelled(&self, v: &Value, exclude: &[&str]) -> Prose {
+		Prose::term(self.spell(&self.names, v, exclude))
 	}
 
 	fn delivered(&self, v: &Value, exclude: &[&str]) -> String {
 		match self.names.lookup(v, exclude) {
 			Some(name) if !self.names.shaped(name) => name.to_string(),
-			_ => self.spelled(v, exclude),
+			_ => self.spell(&self.names, v, exclude),
 		}
 	}
 
-	fn subject(&self, v: &Value) -> String {
+	fn subject(&self, v: &Value) -> Prose {
 		match self.names.lookup(v, &[]) {
 			Some(name) if self.names.shaped(name) => {
-				format!("{name}, where it is {}", self.spelled(v, &[name]))
+				prose!(
+					"{}, where it is {}",
+					Prose::term(name),
+					self.spelled(v, &[name])
+				)
 			}
-			Some(name) => name.to_string(),
+			Some(name) => Prose::term(name),
 			None => self.spelled(v, &[]),
 		}
 	}
 
-	fn list(&self, values: &[Value]) -> String {
-		values
-			.iter()
-			.map(|v| self.term(v, &[]))
-			.collect::<Vec<_>>()
-			.join(", ")
+	fn list(&self, values: &[Value]) -> Prose {
+		Prose::join(
+			&values.iter().map(|v| self.term(v, &[])).collect::<Vec<_>>(),
+			", ",
+		)
 	}
 
-	pub(crate) fn declared(&self, slot: SlotIdx) -> String {
-		self.cx.km.slots[slot].initial_value.to_string()
+	pub(crate) fn declared(&self, slot: SlotIdx) -> Prose {
+		Prose::term(&self.cx.km.slots[slot].initial_value)
 	}
 
-	fn say(&mut self, line: String) {
+	fn say(&mut self, line: Prose) {
 		self.steps.push(TraceStep::new(StepKind::Derive, line));
 	}
 
@@ -323,7 +366,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		&mut self,
 		(sender, recipient): (RunIdx, RunIdx),
 		kind: StepKind,
-		text: String,
+		text: Prose,
 		values: Vec<TraceValue>,
 	) {
 		let runs = &self.cx.program.runs;
@@ -421,11 +464,9 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			self.forged.insert(v.clone());
 		}
 		let (knowledge, len) = self.view();
-		let Some(i) = knowledge.knows(v).filter(|&i| i < len) else {
-			self.build(v);
-			return;
-		};
-		if knowledge.proven(v)
+		let held = knowledge.knows(v).filter(|&i| i < len);
+		if held.is_some()
+			&& knowledge.proven(v)
 			&& opened
 			&& let Some(world) = self.proving(knowledge, len, v)
 		{
@@ -434,11 +475,19 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			self.within = outer;
 			return;
 		}
-		let origin = match knowledge.origin(i) {
-			Origin::Derived(first) => self
+		let origin = match held.map(|i| knowledge.origin(i).clone()) {
+			Some(Origin::Derived(first)) => self
 				.disclosure(v)
-				.unwrap_or_else(|| Origin::Derived(first.clone())),
-			origin => origin.clone(),
+				.or_else(|| self.beside(v))
+				.unwrap_or(Origin::Derived(first)),
+			Some(origin) => origin,
+			None => match self.beside(v) {
+				Some(origin) => origin,
+				None => {
+					self.build(v);
+					return;
+				}
+			},
 		};
 		match origin {
 			Origin::Initial => {}
@@ -446,11 +495,18 @@ impl<'a, 'b> Narrator<'a, 'b> {
 				let name = self.cx.km.slots[slot].constant.to_string();
 				let honest = self.honest.runs[run].held(slot).map(|h| &h.value);
 				if honest.is_some_and(|h| h.equivalent(v, true)) {
-					self.say(format!("Attacker observes {name} on the wire."));
+					self.say(prose!(
+						"{} observes {} on the wire.",
+						attacker(),
+						Prose::term(&name)
+					));
 				} else {
 					let shown = self.term(v, &[&name]);
-					self.say(format!(
-						"Attacker observes {name} on the wire, where it is {shown}."
+					self.say(prose!(
+						"{} observes {} on the wire, where it is {}.",
+						attacker(),
+						Prose::term(&name),
+						shown
 					));
 				}
 			}
@@ -459,7 +515,12 @@ impl<'a, 'b> Narrator<'a, 'b> {
 				let leaker = &self.cx.program.runs[run].name;
 				let mut step = TraceStep::new(
 					StepKind::Derive,
-					format!("Attacker is handed {name} by a leaks declaration in {leaker}."),
+					prose!(
+						"{} is handed {} by a leaks declaration in {}.",
+						attacker(),
+						Prose::term(&name),
+						Prose::principal(leaker)
+					),
 				);
 				step.principal = Some(leaker.clone());
 				step.values = vec![TraceValue {
@@ -484,76 +545,88 @@ impl<'a, 'b> Narrator<'a, 'b> {
 
 	fn constructs(&mut self, v: &Value) {
 		let shown = self.subject(v);
-		self.say(format!("Attacker constructs {shown}."));
+		self.say(prose!("{} constructs {}.", attacker(), shown));
 	}
 
 	fn derives(&mut self, record: &DerivationRecord, v: &Value) {
 		let line = match record {
-			DerivationRecord::Decomposed { of, using } => format!(
-				"Attacker opens {} with {}, obtaining {}.",
+			DerivationRecord::Decomposed { of, using } => prose!(
+				"{} opens {} with {}, obtaining {}.",
+				attacker(),
 				self.term(of, &[]),
 				self.list(using),
 				self.term(v, &[])
 			),
 			DerivationRecord::Reconstructed { .. } => return self.constructs(v),
-			DerivationRecord::Combined { from } => format!(
-				"Attacker combines {} out of the partial signatures {}.",
+			DerivationRecord::Combined { from } => prose!(
+				"{} combines {} out of the partial signatures {}.",
+				attacker(),
 				self.subject(v),
 				self.list(from)
 			),
-			DerivationRecord::Recomposed { using, .. } => format!(
-				"Attacker interpolates {} from {}.",
+			DerivationRecord::Recomposed { using, .. } => prose!(
+				"{} interpolates {} from {}.",
+				attacker(),
 				self.term(v, &[]),
 				self.list(using)
 			),
-			DerivationRecord::Fragment { of } => format!(
-				"Attacker splits {} and takes {}.",
+			DerivationRecord::Fragment { of } => prose!(
+				"{} splits {} and takes {}.",
+				attacker(),
 				self.term(of, &[]),
 				self.term(v, &[])
 			),
 			DerivationRecord::Rewritten { of, using, .. } => {
 				let name = match of {
-					Value::Primitive(p) => crate::primitive::name(p.id),
-					Value::Constant(_) | Value::Variable(_) => "a rewrite",
+					Value::Primitive(p) => Prose::primitive(crate::primitive::name(p.id)),
+					Value::Constant(_) | Value::Variable(_) => Prose::from("a rewrite"),
 				};
-				format!(
-					"Attacker applies {name} to {}, obtaining {}.",
+				prose!(
+					"{} applies {} to {}, obtaining {}.",
+					attacker(),
+					name,
 					self.list(using),
 					self.subject(v)
 				)
 			}
 			DerivationRecord::Broken { of, capability, .. } => match capability {
-				Capability::Weak => format!(
-					"Attacker breaks {} under the declared `{}` assumption, obtaining {}.",
+				Capability::Weak => prose!(
+					"{} breaks {} under the declared `{}` assumption, obtaining {}.",
+					attacker(),
 					self.term(of, &[]),
 					capability.name(),
 					self.term(v, &[])
 				),
-				Capability::Malleable => format!(
-					"Under the declared `{}` assumption, Attacker reshapes {} into {}.",
+				Capability::Malleable => prose!(
+					"Under the declared `{}` assumption, {} reshapes {} into {}.",
 					capability.name(),
+					attacker(),
 					self.term(of, &[]),
 					self.subject(v)
 				),
-				_ => format!(
-					"Under the declared `{}` assumption, Attacker forges {}.",
+				_ => prose!(
+					"Under the declared `{}` assumption, {} forges {}.",
 					capability.name(),
+					attacker(),
 					self.subject(v)
 				),
 			},
-			DerivationRecord::Reused { of, with, using } if using.is_empty() => format!(
-				"Attacker recovers {} from {}: {} shares its {}.",
+			DerivationRecord::Reused { of, with, using } if using.is_empty() => prose!(
+				"{} recovers {} from {}: {} shares its {}.",
+				attacker(),
 				self.term(v, &[]),
 				self.term(of, &[]),
 				self.term(with, &[]),
 				crate::primitive::reuse_fixed_names(of)
 			),
-			DerivationRecord::Reused { of, with, using } => format!(
-				"Attacker recovers {} from {}: {} shares its {}, and Attacker knows {}.",
+			DerivationRecord::Reused { of, with, using } => prose!(
+				"{} recovers {} from {}: {} shares its {}, and {} knows {}.",
+				attacker(),
 				self.term(v, &[]),
 				self.term(of, &[]),
 				self.term(with, &[]),
 				crate::primitive::reuse_fixed_names(of),
+				attacker(),
 				if whole(with, &using[0]) {
 					format!("its {}", crate::primitive::reuse_masked_name(with))
 				} else {
@@ -563,8 +636,9 @@ impl<'a, 'b> Narrator<'a, 'b> {
 					)
 				}
 			),
-			DerivationRecord::ReusedForge { with, using } => format!(
-				"Attacker forges {} under the {} shared by {} and {}, knowing {}.",
+			DerivationRecord::ReusedForge { with, using } => prose!(
+				"{} forges {} under the {} shared by {} and {}, knowing {}.",
+				attacker(),
 				self.subject(v),
 				crate::primitive::reuse_fixed_names(&with[0]),
 				self.term(&with[0], &[]),
@@ -585,20 +659,23 @@ impl<'a, 'b> Narrator<'a, 'b> {
 				}
 			),
 			DerivationRecord::Retagged { of, with, .. } if whole(of, masked(v).unwrap_or(v)) => {
-				format!(
-					"Attacker re-tags {} as {}: {} shares its {}.",
+				prose!(
+					"{} re-tags {} as {}: {} shares its {}.",
+					attacker(),
 					self.term(of, &[]),
 					self.subject(v),
 					self.term(with, &[]),
 					crate::primitive::reuse_fixed_names(of)
 				)
 			}
-			DerivationRecord::Retagged { of, with, .. } => format!(
-				"Attacker rewrites {} as {}: {} shares its {}, so Attacker can splice their {} fields, overwrite those it knows and re-tag the result.",
+			DerivationRecord::Retagged { of, with, .. } => prose!(
+				"{} rewrites {} as {}: {} shares its {}, so {} can splice their {} fields, overwrite those it knows and re-tag the result.",
+				attacker(),
 				self.term(of, &[]),
 				self.subject(v),
 				self.term(with, &[]),
 				crate::primitive::reuse_fixed_names(of),
+				attacker(),
 				crate::primitive::reuse_masked_name(of)
 			),
 			DerivationRecord::Initial | DerivationRecord::Leaked | DerivationRecord::Obtained => {
@@ -690,9 +767,9 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			if state.idle {
 				let mut step = TraceStep::new(
 					StepKind::Idle,
-					format!(
+					prose!(
 						"{} never starts a session in this execution.",
-						program.runs[run].name
+						Prose::principal(&program.runs[run].name)
 					),
 				);
 				step.principal = Some(program.runs[run].name.clone());
@@ -795,7 +872,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		if !self.rebuilt.insert(outer.clone()) {
 			return;
 		}
-		let mut from: Vec<String> = Vec::new();
+		let mut from: Vec<Prose> = Vec::new();
 		for argument in &built.arguments {
 			self.visit(argument, false);
 			let shown = self.term(argument, &[]);
@@ -805,11 +882,16 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		}
 		let shown = self.term(outer, &[]);
 		let from = match from.split_last() {
-			Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-			_ => from.join(", "),
+			Some((last, rest)) if !rest.is_empty() => {
+				prose!("{} and {}", Prose::join(rest, ", "), last)
+			}
+			_ => Prose::join(&from, ", "),
 		};
-		self.say(format!(
-			"Attacker rebuilds {shown} from {from}, which matches the value it holds."
+		self.say(prose!(
+			"{} rebuilds {} from {}, which matches the value it holds.",
+			attacker(),
+			shown,
+			from
 		));
 	}
 
@@ -824,7 +906,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			self.visit(argument, false);
 		}
 		let shown = self.spelled(check, &[]);
-		self.say(format!("Attacker runs {shown}, which succeeds."));
+		self.say(prose!("{} runs {}, which succeeds.", attacker(), shown));
 	}
 
 	fn linked(&mut self, link: &Link, resolved: &[(Constant, Value)]) {
@@ -843,9 +925,10 @@ impl<'a, 'b> Narrator<'a, 'b> {
 	fn delivery(&mut self, at: usize, run: RunIdx, d: DeliveryIdx) {
 		let program = self.cx.program;
 		let delivery = &program.deliveries[d];
-		let route = format!(
+		let route = prose!(
 			"{} to {}",
-			program.runs[delivery.sender].name, program.runs[delivery.recipient].name
+			Prose::principal(&program.runs[delivery.sender].name),
+			Prose::principal(&program.runs[delivery.recipient].name)
 		);
 		let dropped: Vec<TraceValue> = delivery
 			.slots
@@ -860,12 +943,15 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			.collect();
 		if !dropped.is_empty() {
 			let recipient = &program.runs[delivery.recipient].name;
-			let names: Vec<&str> = dropped.iter().map(|value| value.name.as_str()).collect();
+			let names: Vec<Prose> = dropped.iter().map(|v| Prose::term(&v.name)).collect();
 			let mut step = TraceStep::new(
 				StepKind::Drop,
-				format!(
-					"Attacker drops {} ({route}), and {recipient} continues without {}.",
-					names.join(", "),
+				prose!(
+					"{} drops {} ({}), and {} continues without {}.",
+					attacker(),
+					Prose::join(&names, ", "),
+					route,
+					Prose::principal(recipient),
 					if dropped.len() == 1 { "it" } else { "them" }
 				),
 			);
@@ -890,19 +976,23 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			return;
 		}
 		let note = if was.is_empty() {
-			String::new()
+			Prose::default()
 		} else {
-			format!(" ({})", was.join("; "))
+			prose!(" ({})", Prose::join(&was, "; "))
 		};
-		let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-		let values: Vec<&str> = items
+		let names: Vec<Prose> = items.iter().map(|item| Prose::term(&item.name)).collect();
+		let values: Vec<Prose> = items
 			.iter()
-			.filter_map(|item| item.installed.as_deref())
+			.filter_map(|item| item.installed.as_ref())
+			.map(Prose::term)
 			.collect();
-		let text = format!(
-			"Attacker replaces {} (sent by {route}) with {}.{note}",
-			names.join(", "),
-			values.join(", "),
+		let text = prose!(
+			"{} replaces {} (sent by {}) with {}.{}",
+			attacker(),
+			Prose::join(&names, ", "),
+			route,
+			Prose::join(&values, ", "),
+			note
 		);
 		self.say_routed(
 			(delivery.sender, delivery.recipient),
@@ -912,7 +1002,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		);
 	}
 
-	fn replays(&mut self, run: RunIdx, d: DeliveryIdx, route: &str) -> Vec<SlotIdx> {
+	fn replays(&mut self, run: RunIdx, d: DeliveryIdx, route: &Prose) -> Vec<SlotIdx> {
 		let km = self.cx.km;
 		let delivery = &self.cx.program.deliveries[d];
 		let mut replayed = Vec::new();
@@ -934,12 +1024,17 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			self.say_routed(
 				(delivery.sender, delivery.recipient),
 				StepKind::Replay,
-				format!(
-					"Attacker replays {name} ({route}) from another {axis}, where it is {shown}."
+				prose!(
+					"{} replays {} ({}) from another {}, where it is {}.",
+					attacker(),
+					Prose::term(&name),
+					route,
+					axis,
+					shown
 				),
 				vec![TraceValue {
 					name,
-					installed: Some(shown),
+					installed: Some(shown.to_string()),
 					was: None,
 					guarded: false,
 				}],
@@ -955,7 +1050,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		d: DeliveryIdx,
 		k: usize,
 		slot: SlotIdx,
-		was: &mut Vec<String>,
+		was: &mut Vec<Prose>,
 	) -> Option<TraceValue> {
 		let program = self.cx.program;
 		let km = self.cx.km;
@@ -982,16 +1077,21 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		if shown_was.is_some()
 			&& let Some(honest) = &displaced
 		{
-			was.push(format!("{constant} was {honest}"));
+			was.push(prose!(
+				"{} was {}",
+				Prose::term(&constant),
+				Prose::term(honest)
+			));
 		} else if previous.is_some_and(|honest| honest.equivalent(&value, true)) {
-			let sender = &program.runs[program.deliveries[d].sender].name;
+			let sender = Prose::principal(&program.runs[program.deliveries[d].sender].name);
 			match self.ex.sent[d].as_ref().and_then(|sent| sent.get(k)) {
-				Some(sent) if !sent.equivalent(&value, true) => was.push(format!(
-					"{sender} sent {} in this execution",
+				Some(sent) if !sent.equivalent(&value, true) => was.push(prose!(
+					"{} sent {} in this execution",
+					sender,
 					self.spelled(sent, &own)
 				)),
 				None => {
-					let unsent = format!("{sender} does not send this message in this execution");
+					let unsent = prose!("{} does not send this message in this execution", sender);
 					if !was.contains(&unsent) {
 						was.push(unsent);
 					}
@@ -1013,16 +1113,18 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			&& self.explained.insert(v.clone())
 		{
 			let shown = self.term(v, &[]);
-			self.say(format!("Attacker knows {shown}: it is public."));
+			self.say(prose!("{} knows {}: it is public.", attacker(), shown));
 		}
 	}
 
 	pub(crate) fn received(&mut self, run: RunIdx, slot: SlotIdx, sender: RunIdx) {
 		let runs = &self.cx.program.runs;
 		let name = self.cx.km.slots[slot].constant.to_string();
-		let text = format!(
-			"{} received {name} from {}.",
-			runs[run].name, runs[sender].name
+		let text = prose!(
+			"{} received {} from {}.",
+			Prose::principal(&runs[run].name),
+			Prose::term(&name),
+			Prose::principal(&runs[sender].name)
 		);
 		self.say_routed(
 			(sender, run),
@@ -1038,9 +1140,9 @@ impl<'a, 'b> Narrator<'a, 'b> {
 	}
 
 	pub(crate) fn built_from(&mut self, slot: SlotIdx, value: &Value) {
-		let mut leaves: Vec<String> = Vec::new();
+		let mut leaves: Vec<Prose> = Vec::new();
 		for c in value.constant_leaves() {
-			let name = c.to_string();
+			let name = Prose::term(c);
 			if !leaves.contains(&name) {
 				leaves.push(name);
 			}
@@ -1050,10 +1152,10 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		}
 		self.steps.push(TraceStep::new(
 			StepKind::Static,
-			format!(
+			prose!(
 				"No value {} is built from is generated fresh: {}.",
-				self.cx.km.slots[slot].constant,
-				leaves.join(", ")
+				Prose::term(&self.cx.km.slots[slot].constant),
+				Prose::join(&leaves, ", ")
 			),
 		));
 	}
@@ -1064,7 +1166,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			let shown = self.spelled(v, &[&name]);
 			self.steps.push(TraceStep::new(
 				StepKind::Resolves,
-				format!("In this state {c} resolves to {shown}."),
+				prose!("In this state {} resolves to {}.", Prose::term(c), shown),
 			));
 		}
 	}
@@ -1129,23 +1231,27 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		let shown = self.spelled(&h.pre, &hidden);
 		let mut step = TraceStep::new(
 			StepKind::Gate,
-			format!("{principal}'s {shown} passes — the attacker controls one of its inputs."),
+			prose!(
+				"{}'s {} passes — the attacker controls one of its inputs.",
+				Prose::principal(&principal),
+				shown
+			),
 		);
 		step.principal = Some(principal);
 		self.gated.push((run, slot));
 		self.steps.push(step);
 	}
 
-	fn run_name(&self, run: RunIdx) -> &'a str {
-		self.cx.program.runs[run].name.as_str()
+	fn run_name(&self, run: RunIdx) -> Prose {
+		Prose::principal(&self.cx.program.runs[run].name)
 	}
 
-	fn shown(&self, slot: SlotIdx, value: &Value) -> String {
+	fn shown(&self, slot: SlotIdx, value: &Value) -> Prose {
 		let own = self.cx.km.slots[slot].constant.to_string();
 		self.spelled(value, &[&own])
 	}
 
-	pub(crate) fn conclude(&mut self, q: &Query, v: &Violation) -> (String, Option<Subtype>) {
+	pub(crate) fn conclude(&mut self, q: &Query, v: &Violation) -> (Prose, Option<Subtype>) {
 		let km = self.cx.km;
 		let text = match v {
 			Violation::Disclosed { run, slot, value } => return self.disclosed(*run, *slot, value),
@@ -1172,20 +1278,21 @@ impl<'a, 'b> Narrator<'a, 'b> {
 					})
 					.map(|(_, delivery, _, _)| delivery.sender);
 				match rebound {
-					Some(other) => format!(
+					Some(other) => prose!(
 						"{} ({}), which {} sent only in {}, under another scenario binding, is successfully used in {} within {}'s state.",
-						km.slots[*slot].constant,
+						Prose::term(&km.slots[*slot].constant),
 						self.shown(*slot, value),
-						q.message.sender_name,
+						Prose::principal(&q.message.sender_name),
 						self.run_name(other),
 						self.declared(*used),
 						self.run_name(*run)
 					),
-					None => format!(
-						"{} ({}), sent by Attacker and not by {}, is successfully used in {} within {}'s state.",
-						km.slots[*slot].constant,
+					None => prose!(
+						"{} ({}), sent by {} and not by {}, is successfully used in {} within {}'s state.",
+						Prose::term(&km.slots[*slot].constant),
 						self.shown(*slot, value),
-						q.message.sender_name,
+						attacker(),
+						Prose::principal(&q.message.sender_name),
 						self.declared(*used),
 						self.run_name(*run)
 					),
@@ -1216,11 +1323,11 @@ impl<'a, 'b> Narrator<'a, 'b> {
 				used,
 			} => {
 				self.received(*run, *slot, *sender);
-				format!(
+				prose!(
 					"{}, sent by {} and not by {}, is successfully used in {} within {}'s state.",
-					km.slots[*slot].constant,
+					Prose::term(&km.slots[*slot].constant),
 					self.run_name(*sender),
-					q.message.sender_name,
+					Prose::principal(&q.message.sender_name),
 					self.declared(*used),
 					self.run_name(*run)
 				)
@@ -1236,20 +1343,25 @@ impl<'a, 'b> Narrator<'a, 'b> {
 				self.resolves(resolved);
 				self.linked(link, resolved);
 				let [a, b] = [&resolved[0].0, &resolved[1].0].map(ToString::to_string);
-				format!(
-					"Attacker links {a} and {b} {}.",
+				prose!(
+					"{} links {} and {} {}.",
+					attacker(),
+					Prose::term(&a),
+					Prose::term(&b),
 					link.describe(|v| self.term(v, &[&a, &b]))
 				)
 			}
 			Violation::Differ { resolved } => {
 				self.resolves(resolved);
-				format!(
+				prose!(
 					"{} are not equivalent.",
-					q.constants
-						.iter()
-						.map(|c| c.name.to_string())
-						.collect::<Vec<_>>()
-						.join(", ")
+					Prose::join(
+						&q.constants
+							.iter()
+							.map(|c| Prose::term(&c.name))
+							.collect::<Vec<_>>(),
+						", "
+					)
 				)
 			}
 		};
@@ -1263,11 +1375,11 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		value: &Value,
 		used: SlotIdx,
 		repeated: Option<RunIdx>,
-	) -> String {
-		let constant = &self.cx.km.slots[slot].constant;
+	) -> Prose {
+		let constant = Prose::term(&self.cx.km.slots[slot].constant);
 		let Some(other) = repeated else {
 			self.built_from(slot, value);
-			return format!(
+			return prose!(
 				"{} ({}) is used by {} in {} despite not being a fresh value.",
 				constant,
 				self.shown(slot, value),
@@ -1276,7 +1388,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 			);
 		};
 		self.gate(run, used);
-		format!(
+		prose!(
 			"{} ({}) is used by {} in {}, and {} accepts the same value: the attacker keeps \
 			 it the same across sessions, so it is not fresh.",
 			constant,
@@ -1287,30 +1399,34 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		)
 	}
 
-	fn disclosed(
-		&mut self,
-		run: RunIdx,
-		slot: SlotIdx,
-		value: &Value,
-	) -> (String, Option<Subtype>) {
+	fn disclosed(&mut self, run: RunIdx, slot: SlotIdx, value: &Value) -> (Prose, Option<Subtype>) {
 		let km = self.cx.km;
 		self.public(value);
 		self.explain(value, self.ex.order.len());
-		let constant = &km.slots[slot].constant;
+		let constant = Prose::term(&km.slots[slot].constant);
 		let value_shown = self.shown(slot, value);
 		if !value.equivalent(&super::unlink::honest_reduct(km, slot), true)
 			&& !carries_a_secret(value, km)
 		{
-			let text = format!(
-				"{constant} ({value_shown}) is obtained by Attacker, but that is the value the \
+			let text = prose!(
+				"{} ({}) is obtained by {}, but that is the value the \
 				 attacker put there: it carries nothing {} generated or holds privately, so the \
-				 honest {constant} is not shown to be disclosed.",
-				self.run_name(run)
+				 honest {} is not shown to be disclosed.",
+				constant,
+				value_shown,
+				attacker(),
+				self.run_name(run),
+				constant
 			);
 			return (text, Some(Subtype::AttackerSuppliedValue));
 		}
 		(
-			format!("{constant} ({value_shown}) is obtained by Attacker."),
+			prose!(
+				"{} ({}) is obtained by {}.",
+				constant,
+				value_shown,
+				attacker()
+			),
 			None,
 		)
 	}
@@ -1323,25 +1439,29 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		value: &Value,
 		used: SlotIdx,
 		[emissions, acceptances]: [usize; 2],
-	) -> String {
+	) -> Prose {
 		let axis = self.replayed_from(run, slot, value).unwrap_or("run");
 		let times = |n: usize| match n {
 			1 => "once".to_string(),
 			2 => "twice".to_string(),
 			n => format!("{n} times"),
 		};
-		format!(
-			"{} ({}), which {s} sent in another {axis} and not in this one, is \
-			 successfully used in {} within {}'s state: {s} sent it {}, {r} accepts it \
+		let s = Prose::principal(copy_base_name(&q.message.sender_name));
+		let r = Prose::principal(copy_base_name(&q.message.recipient_name));
+		prose!(
+			"{} ({}), which {} sent in another {} and not in this one, is \
+			 successfully used in {} within {}'s state: {} sent it {}, {} accepts it \
 			 {}, so agreement is not injective.",
-			self.cx.km.slots[slot].constant,
+			Prose::term(&self.cx.km.slots[slot].constant),
 			self.shown(slot, value),
+			s,
+			axis,
 			self.declared(used),
 			self.run_name(run),
+			s,
 			times(emissions),
-			times(acceptances),
-			s = copy_base_name(&q.message.sender_name),
-			r = copy_base_name(&q.message.recipient_name),
+			r,
+			times(acceptances)
 		)
 	}
 
@@ -1349,7 +1469,7 @@ impl<'a, 'b> Narrator<'a, 'b> {
 		self.steps
 			.iter()
 			.enumerate()
-			.map(|(i, step)| format!("{}. {}", i + 1, step.text))
+			.map(|(i, step)| format!("{}. {}", i + 1, &*step.text))
 			.collect::<Vec<_>>()
 			.join("\n")
 	}

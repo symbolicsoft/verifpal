@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: c0 at one session and at two.
+//
+// solver_key_server_reply_key.vp with the request guarded. The server now
+// answers only what Alice asked, her own key sealed to her own public key,
+// and no other key is ever sealed to a key the attacker holds.
+attacker[active]
+
+principal Server[
+	knows private s, master
+	pks = PUBKEY(s)
+]
+
+principal Carol[
+	knows private master
+	knows public carol
+	kc = HASH(master, carol)
+	generates mc
+	ec = ENC(kc, mc)
+]
+
+Carol -> Dave: ec
+
+principal Dave[
+	knows private master
+	knows public carol
+	md = DEC(HASH(master, carol), ec)
+]
+
+principal Alice[
+	knows private a
+	knows public alice
+	pka = PUBKEY(a)
+]
+
+Server -> Alice: [pks]
+
+principal Alice[
+	req = PKE_ENC(pks, CONCAT(alice, pka))
+]
+
+Alice -> Server: [req]
+
+principal Server[
+	id, pkr = SPLIT(PKE_DEC(s, req))
+	k = HASH(master, id)
+	resp = PKE_ENC(pkr, k)
+]
+
+Server -> Alice: resp
+
+principal Alice[
+	ka = PKE_DEC(a, resp)
+]
+
+queries[
+	confidentiality? mc
+]

@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+// Expected: a1 at one session and at two.
+//
+// aead_nonce_reuse_attacker_supplied_retag.vp with two copies of the exchange
+// in one session, as two identity scenarios, so the attack needs no second
+// session: the attacker hands the second Alice the first Bob's nonce, her two
+// ciphertexts share key and nonce, and the second is re-tagged under the
+// first Bob's challenge. The metamorphic sweeps run from one-session
+// baselines, so this is the form in which removing the guard on t is checked
+// to keep the attack.
+attacker[active]
+
+principal Bob[
+	generates nb, t
+]
+
+Bob -> Alice: nb, [t]
+
+principal Alice[
+	knows private k
+	generates m
+	e = AEAD_ENC(k, nb, m, t)
+]
+
+Alice -> Bob: e
+
+principal Bob[
+	knows private k
+	d = AEAD_DEC(k, nb, e, t)?
+	h = HASH(d)
+]
+
+scenarios[
+	Bob[k = k]
+	Bob[k = k]
+]
+
+queries[
+	authentication? Alice -> Bob: e
+]

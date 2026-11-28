@@ -1,6 +1,29 @@
 /* SPDX-FileCopyrightText: (c) 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
  * SPDX-License-Identifier: GPL-3.0-only */
 
+#[cfg_attr(not(feature = "lsp"), allow(dead_code))]
+pub(crate) const ANALYSIS_STACK: usize = 256 << 20;
+
+#[cfg(feature = "cli")]
+pub fn on_analysis_stack<R: Send>(run: impl FnOnce() -> R + Send) -> R {
+	let run = std::sync::Mutex::new(Some(run));
+	let once = || {
+		let held = run.lock().ok().and_then(|mut held| held.take());
+		held.map(|run| run())
+	};
+	let ran = std::thread::scope(|scope| {
+		let spawned = std::thread::Builder::new()
+			.stack_size(ANALYSIS_STACK)
+			.spawn_scoped(scope, once);
+		match spawned.map(|handle| handle.join()) {
+			Ok(Ok(ran)) => ran,
+			Ok(Err(panic)) => std::panic::resume_unwind(panic),
+			Err(_) => once(),
+		}
+	});
+	ran.expect("the work is run exactly once")
+}
+
 #[cfg(feature = "cli")]
 mod pool {
 	use std::sync::LazyLock;
@@ -24,6 +47,7 @@ mod pool {
 		rayon::ThreadPoolBuilder::new()
 			.num_threads(threads)
 			.thread_name(|index| format!("verifpal-worker-{index}"))
+			.stack_size(super::ANALYSIS_STACK)
 			.start_handler(|_| crate::console::set_verbosity(crate::console::Verbosity::Silent))
 			.build()
 	}
@@ -131,6 +155,21 @@ mod tests {
 			})
 		});
 		assert!(seen.iter().all(|g| *g == generation));
+	}
+
+	#[cfg(feature = "cli")]
+	#[test]
+	fn an_analysis_recurses_deeper_than_a_default_stack_allows() {
+		fn descend(levels: usize) -> usize {
+			let frame = [levels as u8; 256];
+			match levels {
+				0 => usize::from(std::hint::black_box(frame)[0]),
+				_ => 1 + descend(std::hint::black_box(levels - 1)),
+			}
+		}
+		assert_eq!(on_analysis_stack(|| descend(100_000)), 100_000);
+		let workers = with_threads(2, || map_ordered(vec![(); 4], |()| descend(100_000)));
+		assert_eq!(workers, [100_000; 4]);
 	}
 
 	#[cfg(feature = "cli")]

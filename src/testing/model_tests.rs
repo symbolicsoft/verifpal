@@ -7,13 +7,14 @@ const HEADER_OMITS_THE_ONE_SESSION_RESULT: [&str; 0] = [];
 
 const MODELS_WITHOUT_A_STATED_RESULT: usize = 101;
 
-const SWEPT_MODELS_OUTSIDE_EXAMPLES_TEST: [&str; 37] = [
+const SWEPT_MODELS_OUTSIDE_EXAMPLES_TEST: [&str; 38] = [
 	"examples/epassport/bac.vp",
 	"examples/epassport/eac_bac.vp",
 	"examples/epassport/eac_bac_unbound.vp",
 	"examples/epassport/inspect_aa.vp",
 	"examples/epassport/inspect_ca.vp",
 	"examples/epassport/inspect_pa.vp",
+	"examples/epassport/inspect_ta.vp",
 	"examples/epassport/pace.vp",
 	"examples/epassport/track_bac.vp",
 	"examples/epassport/track_bac_unknown_mrz.vp",
@@ -1670,26 +1671,6 @@ fn test_epassport_remote_aa_nfc_visibility() {
 }
 
 #[test]
-fn test_epassport_inspect_ta() {
-	let swept = sweep_model("inspect_ta.vp", "examples/epassport/inspect_ta.vp");
-	assert!(
-		swept.documented == 1
-			&& swept.header_problems.is_empty()
-			&& swept.unstated.is_empty()
-			&& swept.incoherent.is_empty()
-			&& swept.traceless.is_empty(),
-		"inspect_ta.vp is swept on its own, because its variants with termCert unguarded, \
-		 caSkT leaked or caPkT weak do not finish in minutes at one session and so cannot \
-		 be in the corpus the metamorphic properties transform; its header or its traces \
-		 no longer hold: {:?} {:?} {:?} {:?}",
-		swept.header_problems,
-		swept.unstated,
-		swept.incoherent,
-		swept.traceless
-	);
-}
-
-#[test]
 fn test_cen() {
 	run_model_at("examples/contact-tracing/cen.vp", "cen.vp", "c0c1c0");
 }
@@ -3092,6 +3073,28 @@ fn aead_nonce_reuse_models() {
 	run_model_sessions("aead_nonce_reuse_attacker_supplied.vp", 2, "c0");
 	run_model_sessions("aead_nonce_reuse_attacker_supplied_retag.vp", 1, "a0");
 	run_model_sessions("aead_nonce_reuse_attacker_supplied_retag.vp", 2, "a1");
+	run_model_sessions(
+		"aead_nonce_reuse_attacker_supplied_retag_unguarded.vp",
+		1,
+		"a0",
+	);
+	run_model_sessions(
+		"aead_nonce_reuse_attacker_supplied_retag_unguarded.vp",
+		2,
+		"a1",
+	);
+	for sessions in [1, 2] {
+		run_model_sessions(
+			"aead_nonce_reuse_attacker_supplied_retag_unguarded_bound.vp",
+			sessions,
+			"a0",
+		);
+		run_model_sessions(
+			"aead_nonce_reuse_attacker_supplied_retag_scenarios.vp",
+			sessions,
+			"a1",
+		);
+	}
 	run_model_sessions("aead_nonce_two_executions_not_a_reuse.vp", 1, "c0");
 	run_model_sessions("aead_nonce_two_executions_not_a_reuse.vp", 2, "c0");
 	run_model_sessions("aead_nonce_reuse_rewrite_known_field.vp", 1, "c0a0");
@@ -5379,6 +5382,7 @@ fn test_search_starved_not_stuck_split() {
 fn test_remote_aa_bound_disclosed_signature() {
 	for model in [
 		"remote_aa_bound_leaked_signature.vp",
+		"remote_aa_bound_leaked_signature_unguarded_answer.vp",
 		"remote_aa_bound_weak_nfc.vp",
 		"remote_aa_bound_leaked_nfc_key.vp",
 	] {
@@ -5495,6 +5499,53 @@ fn a_trace_narrates_a_disclosure_only_once_it_has_happened() {
 				&& !derived.contains("is handed k"),
 			"Alice leaks k only after Bob accepted the forged tag, so the tag was built from \
 			 k as opened out of w. Narrated: {derived}"
+		);
+	}
+}
+
+#[test]
+fn test_solver_key_server_reply_key() {
+	for sessions in [1, 2] {
+		run_model_sessions("solver_key_server_reply_key.vp", sessions, "c1");
+		run_model_sessions("solver_key_server_reply_key_guarded.vp", sessions, "c0");
+	}
+}
+
+#[test]
+fn a_trace_hands_over_the_genuine_copy_its_verdict_rests_on() {
+	let trace = |model: &str, sessions: u8| {
+		let (results, code) =
+			crate::verify::verify_with_sessions(&format!("examples/test/{model}"), sessions)
+				.expect("verify");
+		assert_eq!(code, "c1", "{model} at {sessions}");
+		results[0].summary.clone()
+	};
+	for (model, sessions, sent) in [
+		("closure_forged_echo_same_phase_container.vp", 1, "e"),
+		("closure_forged_echo_same_phase_container.vp", 2, "e"),
+		("closure_forged_echo_causal_container.vp", 2, "e#2"),
+		("closure_forged_echo_causal_container_relayed.vp", 2, "e#2"),
+	] {
+		let narrated = trace(model, sessions);
+		let line = |text: &str| narrated.lines().position(|line| line.contains(text));
+		let (Some(observed), Some(replaced)) = (
+			line(&format!("Attacker observes {sent} on the wire.")),
+			line(&format!(
+				"Attacker replaces y (sent by Carol to Bob) with {sent}."
+			)),
+		) else {
+			panic!(
+				"{model} at {sessions}: Bob is handed Alice's own {sent}, which she sends in \
+				 the same phase without needing his reply. Narrated: {narrated}"
+			);
+		};
+		assert!(
+			observed < replaced
+				&& !narrated.contains("forges")
+				&& !narrated.contains("observes y on the wire"),
+			"{model} at {sessions}: the share comes out of Alice's own partial, so the trace \
+			 must tell neither of a forged one, whichever of the two steps ran first, nor of \
+			 Bob's relay of the install as its source. Narrated: {narrated}"
 		);
 	}
 }
@@ -5847,6 +5898,8 @@ fn test_an_install_is_supplied_at_its_own_receive_or_not_at_all() {
 	}
 	run_model_sessions("closure_forged_echo_causal_container.vp", 1, "c0");
 	run_model("closure_forged_echo_causal_container.vp", "c1");
+	run_model_sessions("closure_forged_echo_causal_container_relayed.vp", 1, "c0");
+	run_model("closure_forged_echo_causal_container_relayed.vp", "c1");
 }
 #[test]
 fn test_a_receiver_variable_is_never_bound_to_itself() {
@@ -6382,7 +6435,7 @@ fn a_link_is_narrated_with_the_disclosures_and_checks_it_rests_on() {
 					.conclusion
 					.contains("through sigone and sigtwo, linked via m, which SIGNVERIF confirms"),
 				"{}",
-				linked.conclusion
+				&*linked.conclusion
 			);
 		}
 	}

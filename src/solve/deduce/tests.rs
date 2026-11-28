@@ -872,6 +872,33 @@ fn nested_decomposition_requires_every_opening_input() {
 }
 
 #[test]
+fn an_install_a_principal_sends_back_reveals_nothing() {
+	let key = make_private("echoed_install_key");
+	let secret = make_private("echoed_install_secret");
+	let own = make_constant("echoed_install_own");
+	let variable = crate::solve::vars::attacker_var(SlotIdx::new(0));
+	let fields = Value::primitive(PRIM_CONCAT, vec![own.clone(), variable.clone()], 0);
+	let wire = Value::primitive(PRIM_ENC, vec![key.clone(), fields], 0);
+	let km = make_trace(vec![]);
+	let sym = SymbolicState {
+		terms: IndexVec::from(vec![wire.clone()]),
+		..SymbolicState::default()
+	};
+	let attacker = make_attacker_state(vec![key, value_nil()]);
+	let deducer = Deducer::new(&km, &attacker, &sym);
+	let opened = |goal: &Value, s: &Substitution| {
+		deducer.solve_decomposition_from(&wire, goal, s, &mut DecompositionMemo::default())
+	};
+	let installed: Substitution = [(as_var(&variable).unwrap(), secret.clone())]
+		.into_iter()
+		.collect();
+	assert_eq!(opened(&own, &Substitution::default()).len(), 1);
+	assert!(opened(&secret, &Substitution::default()).is_empty());
+	assert!(opened(&secret, &installed).is_empty());
+	assert!(deducer.solve(&secret, &Substitution::default()).is_empty());
+}
+
+#[test]
 fn nested_decomposition_visits_shared_carriers_once() {
 	let key = make_constant("nested_dag_key");
 	let secret = make_private("nested_dag_secret");
@@ -911,13 +938,14 @@ fn deduction_routes_require_the_declared_encapsulation_projection() {
 	let public = Value::primitive(PRIM_PUBKEY, vec![key.clone()], 0);
 	let variable = crate::solve::vars::attacker_var(SlotIdx::new(0));
 	let randomness = make_constant("route_projection_randomness");
-	let secret = Value::primitive(PRIM_KEM_ENCAP, vec![public.clone(), randomness.clone()], 0);
+	let seeded = |seed: &Value| Value::primitive(PRIM_HASH, vec![seed.clone()], 0);
+	let secret = Value::primitive(PRIM_KEM_ENCAP, vec![public.clone(), seeded(&randomness)], 0);
 	let name = make_constant("route_projection_wire");
 	let attacker = make_attacker_state(vec![key.clone(), randomness.clone()]);
 	for output in [0, 1] {
 		let wire = Value::primitive(
 			PRIM_KEM_ENCAP,
-			vec![public.clone(), variable.clone()],
+			vec![public.clone(), seeded(&variable)],
 			output,
 		);
 		let km = make_trace(vec![make_wire_slot(&name, &wire, 1)]);
@@ -927,7 +955,11 @@ fn deduction_routes_require_the_declared_encapsulation_projection() {
 		};
 		let deducer = Deducer::new(&km, &attacker, &sym);
 		let mut decomposed = Vec::new();
-		deducer.solve_by_decomposition(&randomness, &Substitution::default(), &mut decomposed);
+		deducer.solve_by_decomposition(
+			&seeded(&randomness),
+			&Substitution::default(),
+			&mut decomposed,
+		);
 		let check = Value::primitive(PRIM_KEM_DECAP, vec![key.clone(), wire], 0);
 		let mut rewritten = Vec::new();
 		let p = check.as_primitive().unwrap();
