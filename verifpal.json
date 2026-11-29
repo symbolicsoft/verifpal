@@ -1,12 +1,12 @@
 {
-    "version": "1.6.8",
+    "version": "1.6.9",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/symbolicsoft/verifpal/releases/download/v1.6.8/verifpal_1.6.8_windows_amd64.zip",
+            "url": "https://github.com/symbolicsoft/verifpal/releases/download/v1.6.9/verifpal_1.6.9_windows_amd64.zip",
             "bin": [
                 "verifpal.exe"
             ],
-            "hash": "71ddd8635417b1a0611abee027fe2191e220c74758c6a1dae6c95c6bb3eb54f2"
+            "hash": "9651b275fcbe9c551927ad954761bdd614a7dd1aa224f033822dbf33d0fda993"
         }
     },
     "homepage": "https://verifpal.com",
