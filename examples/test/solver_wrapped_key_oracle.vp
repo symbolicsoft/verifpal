@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: c1 at one session and at two.
+//
+// Bob unwraps a public key under kw and a message under k2 and encrypts the
+// message to that key. Nothing checks either, so the attacker hands him
+// Alice's wrapped public key, whose secret z Alice leaks, and Alice's
+// ciphertext of s. Bob returns PKE_ENC(PUBKEY(z), s), which z opens.
+//
+// The deducer reaches s by decomposing Bob's PKE_ENC, whose key argument
+// DEC(kw, pkc) must first be shaped as a public key. What the shaped term
+// then reveals, DEC(k2, c2), is itself an oracle over a received value, and
+// the oracles a wire term reveals were listed only for terms whose key was
+// already written PUBKEY(..). The goal had no route and the model held. A
+// term whose key is still to be shaped now offers the oracles it reveals once
+// shaped. solver_wrapped_key_oracle_guarded.vp is the counterweight, and in
+// solver_wrapped_key_oracle_leaked_wrap.vp the attacker wraps a key of its
+// own.
+attacker[active]
+
+principal Alice[
+	knows private kw, k2
+	generates s, z
+	pz = PUBKEY(z)
+	wz = ENC(kw, pz)
+	cs = ENC(k2, s)
+	leaks z
+]
+
+Alice -> Dave: [wz], [cs]
+
+principal Dave[
+	knows private kw, k2
+	_ = DEC(kw, wz)
+	_ = DEC(k2, cs)
+]
+
+principal Carol[
+	knows private kw, k2
+	generates c, mc
+	pc = PUBKEY(c)
+	pkc = ENC(kw, pc)
+	c2 = ENC(k2, mc)
+]
+
+Carol -> Bob: pkc, c2
+
+principal Bob[
+	knows private kw, k2
+	pk = DEC(kw, pkc)
+	m = DEC(k2, c2)
+	out = PKE_ENC(pk, m)
+]
+
+Bob -> Carol: out
+
+principal Carol[
+	_ = PKE_DEC(c, out)
+]
+
+queries[
+	confidentiality? s
+]

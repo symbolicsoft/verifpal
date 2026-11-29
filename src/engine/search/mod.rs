@@ -44,6 +44,7 @@ struct Node {
 	family: Family,
 	held: IndexVec<RunIdx, Vec<HeldValue>>,
 	sent: IndexVec<DeliveryIdx, Option<Vec<Value>>>,
+	leaked: Vec<Value>,
 	knowledge: Vec<StateIdx>,
 }
 
@@ -54,6 +55,8 @@ type PhaseKnowledge = (
 );
 
 type Additions = IdMap<StateIdx, Arc<[Value]>>;
+
+type Forgers = IdMap<(usize, i32, Vec<RunIdx>), Forger>;
 
 #[derive(Default)]
 struct States {
@@ -127,7 +130,7 @@ struct HeldValue {
 }
 
 impl Node {
-	fn of(installs: Installs, ex: &Execution, queried: &IdSet<SlotIdx>) -> Self {
+	fn of(installs: Installs, ex: &Execution, cx: &Context, queried: &IdSet<SlotIdx>) -> Self {
 		Self {
 			installs,
 			family: Family::Base,
@@ -156,6 +159,18 @@ impl Node {
 				.map(|sent| {
 					sent.as_ref()
 						.map(|values| values.iter().map(crate::term::hashing::hashcons).collect())
+				})
+				.collect(),
+			leaked: ex
+				.order
+				.iter()
+				.filter_map(|taken| {
+					let Event::Leak(slot) = cx.program.runs[taken.run].steps[taken.step].event
+					else {
+						return None;
+					};
+					let held = ex.runs[taken.run].held(slot)?;
+					(!held.authored).then(|| crate::term::hashing::hashcons(&held.value))
 				})
 				.collect(),
 			knowledge: Vec::new(),
@@ -230,7 +245,7 @@ struct Retries {
 }
 
 #[derive(Clone, Copy)]
-struct Deriver {
+struct Forger {
 	scanned: NodeIdx,
 	cheapest: Option<NodeIdx>,
 }
@@ -238,7 +253,7 @@ struct Deriver {
 #[derive(Default)]
 struct Memo {
 	cheapest: std::cell::RefCell<IdMap<(usize, i32), Cheapest>>,
-	derivers: std::cell::RefCell<IdMap<(usize, i32), Deriver>>,
+	forgers: std::cell::RefCell<Forgers>,
 	late: std::cell::RefCell<IdMap<(RunIdx, StepIdx), Late>>,
 	additions: std::cell::RefCell<Additions>,
 	holders: IdMap<SlotIdx, Holders>,
@@ -519,7 +534,7 @@ impl<'a, 'b> Search<'a, 'b> {
 				stats: Vec::new(),
 			},
 		};
-		let mut root = Node::of(Vec::new(), &search.honest, &search.facts.queried);
+		let mut root = Node::of(Vec::new(), &search.honest, cx, &search.facts.queried);
 		root.knowledge = search.states.of(&search.honest);
 		search.push_node(root);
 		search.absorb_terms(&search.honest.knowledge.clone());

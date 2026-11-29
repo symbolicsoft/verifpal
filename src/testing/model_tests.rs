@@ -5268,6 +5268,9 @@ fn test_solver_wrapped_key_decomposition() {
 		run_model_sessions("solver_wrapped_key_guarded.vp", sessions, "c0");
 		run_model_sessions("solver_sealed_key_and_nonce.vp", sessions, "c1");
 		run_model_sessions("solver_sealed_key_and_nonce_guarded.vp", sessions, "c0");
+		run_model_sessions("solver_wrapped_key_oracle.vp", sessions, "c1");
+		run_model_sessions("solver_wrapped_key_oracle_leaked_wrap.vp", sessions, "c1");
+		run_model_sessions("solver_wrapped_key_oracle_guarded.vp", sessions, "c0");
 	}
 }
 
@@ -5383,6 +5386,7 @@ fn test_remote_aa_bound_disclosed_signature() {
 	for model in [
 		"remote_aa_bound_leaked_signature.vp",
 		"remote_aa_bound_leaked_signature_unguarded_answer.vp",
+		"remote_aa_bound_leaked_signature_unguarded_key.vp",
 		"remote_aa_bound_weak_nfc.vp",
 		"remote_aa_bound_leaked_nfc_key.vp",
 	] {
@@ -5401,8 +5405,13 @@ fn test_remote_aa_bound_disclosed_signature() {
 			results[0].summary
 		);
 	}
-	run_model_sessions("remote_aa_bound_private_nfc_known_challenge.vp", 1, "a0");
-	run_model("remote_aa_bound_private_nfc_known_challenge.vp", "a0");
+	for model in [
+		"remote_aa_bound_private_nfc_known_challenge.vp",
+		"remote_aa_bound_leaked_signature_unguarded_key_unleaked.vp",
+	] {
+		run_model_sessions(model, 1, "a0");
+		run_model(model, "a0");
+	}
 }
 
 #[test]

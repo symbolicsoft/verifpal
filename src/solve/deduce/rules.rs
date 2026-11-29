@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::decomposition::inverts_through;
+use super::decomposition::{inverts_through, revealed_oracles};
 use super::shapes::rewrite_shapes_from;
 use super::{Deducer, match_each, refine_check};
 use crate::primitive::{
@@ -351,29 +351,53 @@ impl<'a> Deducer<'a> {
 				self.solve_through(term, goal, s, out);
 			}
 		}
-		let oracles = self
+		let revealed = self
 			.shared
-			.revealed_oracles
-			.get_or_init(|| super::decomposition::revealed_oracles(&self.shared.wire_terms));
-		for (term, given) in oracles {
-			if !may_yield(term, &apply(goal, s)) {
-				continue;
-			}
-			if self.opening.get() && !given.iter().all(|key| self.holds(&apply(key, s))) {
-				continue;
-			}
-			let mut opened = vec![s.clone()];
-			let opening = self.opening.replace(true);
-			for required in given {
-				if opened.is_empty() {
-					break;
+			.revealed
+			.get_or_init(|| revealed_oracles(&self.shared.wire_terms));
+		for (term, given) in &revealed.oracles {
+			self.solve_by_revealed(term, given, goal, s, out);
+		}
+		for (blocked, given) in &revealed.blocked {
+			for candidate in &self.opened(given, s) {
+				for (shaped, bound) in self.shape_for_decomposition(blocked, candidate) {
+					for (term, given) in revealed_oracles(&[Value::Primitive(shaped)]).oracles {
+						self.solve_by_revealed(&term, &given, goal, &bound, out);
+					}
 				}
-				opened = self.solve_each(required, &opened);
 			}
-			self.opening.set(opening);
-			for candidate in &opened {
-				self.solve_by_oracles(term, goal, candidate, out);
+		}
+	}
+
+	fn opened(&self, given: &[Value], s: &Substitution) -> Vec<Substitution> {
+		if self.opening.get() && !given.iter().all(|key| self.holds(&apply(key, s))) {
+			return Vec::new();
+		}
+		let mut opened = vec![s.clone()];
+		let opening = self.opening.replace(true);
+		for required in given {
+			if opened.is_empty() {
+				break;
 			}
+			opened = self.solve_each(required, &opened);
+		}
+		self.opening.set(opening);
+		opened
+	}
+
+	fn solve_by_revealed(
+		&self,
+		term: &Value,
+		given: &[Value],
+		goal: &Value,
+		s: &Substitution,
+		out: &mut Vec<Substitution>,
+	) {
+		if !may_yield(term, &apply(goal, s)) {
+			return;
+		}
+		for candidate in &self.opened(given, s) {
+			self.solve_by_oracles(term, goal, candidate, out);
 		}
 	}
 

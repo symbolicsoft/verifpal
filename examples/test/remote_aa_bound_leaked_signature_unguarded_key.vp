@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-FileCopyrightText: © 2026 Mounir IDRASSI <mounir.idrassi@amcrypto.jp>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: a0 at one session, a1 at two.
+//
+// remote_aa_bound_leaked_signature.vp with Bank's public key unguarded on its
+// way to the phone. Removing a guard cannot lose the attack, which never
+// touches bankPub. The attacker gives Bank#2 a key of its own in ckMsg#2 and
+// replays Phone's ckMsg to the other scenario's Bank, so that Bank and Bank@2
+// both seal a challenge under ck and the fixed nChal. From that pair it forges
+// chal#2 under ck for Phone, whose chip signs HASH(bankPub, chal#2) and leaks
+// it. Sealed under the attacker's key, the signature is a resp#2 that Bank#2
+// accepts and no Phone sent: a1.
+//
+// With bankPub replaceable, a phone handed the attacker's key discloses its
+// ck, so the forged challenge is also derivable in an execution that replaces
+// an input of the very phone it is for, and in one where another Bank, given
+// that phone's ckMsg, emits it. The first supports nothing once the flight's
+// own installs take that phone's inputs, and the second is a session swap, in
+// which nothing is forged. The flight was placed with those two only and the
+// attack was missed. It is now placed with the cheapest execution that derives
+// the value without a principal disclosing it and that installs at none of
+// the flight's runs.
+//
+// A phone handed the attacker's key signs HASH of that key, which Bank's
+// bound check rejects, and one session has one Bank of the other scenario and
+// so no pair under ck: a0.
+// remote_aa_bound_leaked_signature_unguarded_key_unleaked.vp, whose chip keeps
+// its signature, holds at both counts.
+
+attacker[active]
+
+principal Passport[
+	knows private aaKey
+	dg15 = PUBKEY(aaKey)
+]
+
+Passport -> Issuer: [dg15]
+
+principal Issuer[
+	knows private dsKey, persoKey, dg1
+	dsPub = PUBKEY(dsKey)
+	sodSig = SIGN(dsKey, HASH(dg1, dg15))
+	perso = ENC(persoKey, sodSig)
+]
+
+Issuer -> Bank: [dsPub]
+Issuer -> Passport: [perso]
+
+principal Evil[
+	knows private evilKey
+	evilPub = PUBKEY(evilKey)
+	leaks evilKey
+]
+
+principal Bank[
+	knows private bankKey
+	bankPub = PUBKEY(bankKey)
+]
+
+Bank -> Phone: bankPub
+Evil -> Phone: [evilPub]
+
+principal Phone[
+	knows private nfcKey
+	knows public rpPub, nChal, nResp
+	generates ck
+	ckMsg = PKE_ENC(rpPub, ck)
+]
+
+Phone -> Bank: ckMsg
+
+principal Bank[
+	knows public nChal, nResp
+	ck_b = PKE_DEC(bankKey, ckMsg)
+	generates chal
+	leaks chal
+	chalMsg = AEAD_ENC(ck_b, nChal, chal, nil)
+]
+
+Bank -> Phone: chalMsg
+
+principal Phone[
+	chal_p = AEAD_DEC(ck, nChal, chalMsg, nil)?
+	toSign = HASH(rpPub, chal_p)
+	nfcRequest = ENC(nfcKey, toSign)
+]
+
+Phone -> Passport: [nfcRequest]
+
+principal Passport[
+	knows private persoKey, dg1, nfcKey
+	sodSig_p = DEC(persoKey, perso)
+	challenge_p = DEC(nfcKey, nfcRequest)
+	aaSig = SIGN(aaKey, challenge_p)
+	leaks aaSig
+	nfcAnswer = ENC(nfcKey, CONCAT(dg1, dg15, sodSig_p, aaSig))
+]
+
+Passport -> Phone: [nfcAnswer]
+
+principal Phone[
+	dg1_phone, dg15_phone, sodSig_phone, aaSig_phone = SPLIT(DEC(nfcKey, nfcAnswer))
+	resp = AEAD_ENC(ck, nResp, aaSig_phone, nil)
+]
+
+Phone -> Bank: dg1_phone, dg15_phone, sodSig_phone, resp
+
+principal Bank[
+	_ = SIGNVERIF(dsPub, HASH(dg1_phone, dg15_phone), sodSig_phone)?
+	_ = SIGNVERIF(dg15_phone, HASH(bankPub, chal), AEAD_DEC(ck_b, nResp, resp, nil))?
+]
+
+scenarios[
+	Phone[rpPub = bankPub]
+	Phone[rpPub = evilPub]
+]
+
+queries[
+	authentication? Phone -> Bank: resp
+]

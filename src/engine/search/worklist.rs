@@ -476,7 +476,7 @@ impl<'a, 'b> Search<'a, 'b> {
 		{
 			self.attempts.drops.push(installs.clone());
 		}
-		let mut node = Node::of(installs, &ex, &self.facts.queried);
+		let mut node = Node::of(installs, &ex, self.cx, &self.facts.queried);
 		let at = self.nodes.next_index();
 		let fresh = self.note_fresh(at, &node, &ex);
 		let holder = !(kept || fresh || alternative) && self.holds_unsourced(&ex);

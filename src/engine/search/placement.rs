@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::{
-	Adders, AttemptIdx, Cheapest, Deriver, Family, HONEST_NODE, Late, NodeIdx, Search, normalize,
+	Adders, AttemptIdx, Cheapest, Family, Forger, HONEST_NODE, Late, NodeIdx, Search, normalize,
 	runs_of, same_installs,
 };
 use crate::engine::exec::{Install, Installs};
@@ -32,34 +32,64 @@ impl<'a, 'b> Search<'a, 'b> {
 		normalize(installs)
 	}
 
-	fn deriver(&self, value: &Value, phase: i32) -> Option<NodeIdx> {
+	fn discloses(&self, n: NodeIdx, value: &Value) -> bool {
+		let node = &self.nodes[n];
+		node.leaked
+			.iter()
+			.any(|leaked| leaked.equivalent(value, true))
+			|| self
+				.cx
+				.program
+				.deliveries
+				.iter_enumerated()
+				.any(|(d, delivery)| {
+					node.sent[d]
+						.iter()
+						.flatten()
+						.zip(&delivery.slots)
+						.any(|(sent, &(slot, _))| {
+							sent.equivalent(value, true)
+								&& !node
+									.held(delivery.sender, slot)
+									.is_some_and(|held| held.authored)
+						})
+				})
+	}
+
+	fn forger(&self, value: &Value, phase: i32, apart: &[RunIdx]) -> Option<NodeIdx> {
 		let key = match value {
 			Value::Primitive(p) if crate::term::hashing::hashconsed(p) => {
-				Some((Arc::as_ptr(p) as usize, phase))
+				Some((Arc::as_ptr(p) as usize, phase, apart.to_vec()))
 			}
 			_ => None,
 		};
-		let Deriver {
+		let Forger {
 			scanned,
 			mut cheapest,
 		} = key
-			.and_then(|key| self.memo.derivers.borrow().get(&key).copied())
-			.unwrap_or(Deriver {
+			.as_ref()
+			.and_then(|key| self.memo.forgers.borrow().get(key).copied())
+			.unwrap_or(Forger {
 				scanned: HONEST_NODE.next(),
 				cheapest: None,
 			});
 		let rank = |n: NodeIdx| (self.nodes[n].installs.len(), n);
 		for n in (scanned.index()..self.nodes.len()).map(NodeIdx::new) {
 			if cheapest.is_none_or(|held| rank(n) < rank(held))
+				&& !self.nodes[n]
+					.installs
+					.iter()
+					.any(|install| apart.contains(&install.run()))
 				&& self.derivable_in(n, value, phase)
+				&& !self.discloses(n, value)
 			{
 				cheapest = Some(n);
 			}
 		}
 		if let Some(key) = key {
-			self.memo.derivers.borrow_mut().insert(
+			self.memo.forgers.borrow_mut().insert(
 				key,
-				Deriver {
+				Forger {
 					scanned: self.nodes.next_index(),
 					cheapest,
 				},
@@ -81,6 +111,12 @@ impl<'a, 'b> Search<'a, 'b> {
 	}
 
 	fn derived(&self, signature: &[(SlotIdx, Value, Vec<RunIdx>)]) -> Option<Vec<NodeIdx>> {
+		let mut apart: Vec<RunIdx> = signature
+			.iter()
+			.flat_map(|(_, _, targets)| targets.iter().copied())
+			.collect();
+		apart.sort_unstable();
+		apart.dedup();
 		let mut chosen: Vec<NodeIdx> = Vec::new();
 		for (slot, value, targets) in signature {
 			let phase = self.received_in(*slot, targets);
@@ -89,7 +125,7 @@ impl<'a, 'b> Search<'a, 'b> {
 			{
 				continue;
 			}
-			chosen.push(self.deriver(value, phase)?);
+			chosen.push(self.forger(value, phase, &apart)?);
 		}
 		Some(chosen)
 	}

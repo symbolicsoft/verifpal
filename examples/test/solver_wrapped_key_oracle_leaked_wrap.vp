@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: © 2019-2026 Nadim Kobeissi <nadim@symbolic.software>
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Expected: c1 at one session and at two.
+//
+// solver_wrapped_key_oracle.vp with the wrapping key leaked and no wrapped
+// key on the wire. The attacker wraps a public key of its own under kw and
+// hands Bob that with Alice's ciphertext of s, and Bob returns s encrypted to
+// the attacker. The shape the deducer gives Bob's key argument is here one
+// the attacker builds, where solver_wrapped_key_oracle.vp replays one it
+// holds.
+attacker[active]
+
+principal Alice[
+	knows private kw, k2
+	generates s
+	cs = ENC(k2, s)
+	leaks kw
+]
+
+Alice -> Dave: [cs]
+
+principal Dave[
+	knows private kw, k2
+	_ = DEC(k2, cs)
+]
+
+principal Carol[
+	knows private kw, k2
+	generates c, mc
+	pc = PUBKEY(c)
+	pkc = ENC(kw, pc)
+	c2 = ENC(k2, mc)
+]
+
+Carol -> Bob: pkc, c2
+
+principal Bob[
+	knows private kw, k2
+	pk = DEC(kw, pkc)
+	m = DEC(k2, c2)
+	out = PKE_ENC(pk, m)
+]
+
+Bob -> Carol: out
+
+principal Carol[
+	_ = PKE_DEC(c, out)
+]
+
+queries[
+	confidentiality? s
+]

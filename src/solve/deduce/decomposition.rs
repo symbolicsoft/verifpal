@@ -104,8 +104,28 @@ pub(super) fn inverts_through(v: &Value) -> bool {
 	})
 }
 
-pub(super) fn revealed_oracles(wire_terms: &[Value]) -> Vec<(Value, Vec<Value>)> {
-	let mut out: Vec<(Value, Vec<Value>)> = Vec::new();
+#[derive(Default)]
+pub(super) struct Revealed {
+	pub(super) oracles: Vec<(Value, Vec<Value>)>,
+	pub(super) blocked: Vec<(Arc<Primitive>, Vec<Value>)>,
+}
+
+fn reveals_oracle_once_shaped(p: &Primitive) -> bool {
+	crate::primitive::spec(p.id)
+		.ok()
+		.and_then(|spec| spec.decompose.as_ref())
+		.is_some_and(|rule| {
+			rule.given
+				.iter()
+				.any(|&index| p.arguments.get(index).is_some_and(contains_var))
+				&& revealed_shapes(p, &rule.reveals)
+					.iter()
+					.any(|value| reduces_over_variables(value) || bears_oracle(value))
+		})
+}
+
+pub(super) fn revealed_oracles(wire_terms: &[Value]) -> Revealed {
+	let mut out = Revealed::default();
 	let mut seen: Vec<(Value, Vec<Value>)> = Vec::new();
 	let mut index: IdMap<u64, Vec<usize>> = IdMap::default();
 	let mut pending: Vec<(Value, Vec<Value>)> = wire_terms
@@ -118,6 +138,9 @@ pub(super) fn revealed_oracles(wire_terms: &[Value]) -> Vec<(Value, Vec<Value>)>
 			continue;
 		};
 		let Some((revealed, needed)) = decomposition_targets(p) else {
+			if reveals_oracle_once_shaped(p) {
+				out.blocked.push((Arc::clone(p), given));
+			}
 			continue;
 		};
 		for value in revealed {
@@ -138,7 +161,7 @@ pub(super) fn revealed_oracles(wire_terms: &[Value]) -> Vec<(Value, Vec<Value>)>
 			bucket.push(seen.len());
 			seen.push((value.clone(), path.clone()));
 			if reduces_over_variables(&value) || bears_oracle(&value) {
-				out.push((value.clone(), path.clone()));
+				out.oracles.push((value.clone(), path.clone()));
 			}
 			pending.push((value, path));
 		}
@@ -287,7 +310,7 @@ impl<'a> Deducer<'a> {
 		out
 	}
 
-	fn shape_for_decomposition(
+	pub(super) fn shape_for_decomposition(
 		&self,
 		p: &Primitive,
 		s: &Substitution,
