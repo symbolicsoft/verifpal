@@ -1,4 +1,10 @@
-Verifpal 1.6.8
+Verifpal 1.6.9
+
+Changes since v1.6.8:
+
+- Fix: wrapped key oracle missed attack
+- Solver fixes + LaTeX rendering improvements
+- Bug fixes, hardening, tests
 
 Changes since v1.6.7:
 
@@ -13,5 +19,3 @@ Changes since v1.6.7:
 - Fix #55, fix #56
 - Fix #51, fix #52, fix #53, fix #54 + docs editing pass
 - Field-wise AEAD nonce reuse; find PQXDH key confusion at two sessions
-- Scoop update for verifpal version v1.6.7
-- Homebrew cask update for verifpal version v1.6.7
