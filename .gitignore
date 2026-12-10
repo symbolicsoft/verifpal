@@ -14,5 +14,8 @@ pkg
 # Rust
 target
 
+# Nix
+/result
+
 # Notes/planning
 docs
