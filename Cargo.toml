@@ -12,7 +12,7 @@ readme = "README.md"
 keywords = ["cryptography", "verification", "protocol", "security"]
 categories = ["cryptography", "command-line-utilities", "science"]
 autoexamples = false
-exclude = ["/dist", "/pkg", "/target", "/TODO_LIST.md", "/CLAUDE.md", "/.github", "/Casks"]
+exclude = ["/dist", "/pkg", "/target", "/TODO_LIST.md", "/CLAUDE.md", "/.github", "/Casks", "/default.nix", "/flake.nix", "/flake.lock"]
 
 [lib]
 name = "verifpal"
