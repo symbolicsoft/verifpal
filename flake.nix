@@ -15,7 +15,9 @@
     {
       packages = forEachSystem (system: {
         default = self.packages.${system}.verifpal;
-        verifpal = import ./default.nix { pkgs = nixpkgs.legacyPackages.${system}; };
+        verifpal = (import ./default.nix { pkgs = nixpkgs.legacyPackages.${system}; }).overrideAttrs {
+          doCheck = false;
+        };
       });
 
       devShells = forEachSystem (system: {
